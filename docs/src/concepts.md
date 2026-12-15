@@ -76,7 +76,7 @@ Every solver pair implements [`CoupledSimulation`](@ref) and six generic hooks d
 
 ## Finite-Volume ↔ Nodal GLL DG Transfer Operators
 
-Coupling FV fluid solvers with high-order nodal Gauss–Lobatto–Legendre (GLL) DG solvers (`LingXiaoBoltzX`, `LingXiaoHermite`) uses two local operators in [fv_dg_ops.jl](file:///home/hyzhou/simulation/LingXiaoPlasma/LingXiaoCoupling.jl/src/fv_dg_ops.jl):
+Coupling FV fluid solvers with high-order nodal Gauss–Lobatto–Legendre (GLL) DG solvers (`LingXiaoBoltzX`, `LingXiaoHermite`) uses two local operators in `src/fv_dg_ops.jl`:
 
 - [`fv_to_dg_gll!`](@ref): Evaluates piecewise-constant (`order = 1`) or TVD minmod-limited linear reconstruction (`order >= 2`) from neighboring FV cells at reference coordinates $\tfrac{1}{2}\xi_{\text{GLL}} \in [-0.5, 0.5]$, guaranteeing exact cell-average preservation under GLL quadrature.
 - [`dg_gll_to_fv`](@ref): Integrates $P^{\text{ND}}$ GLL node values back to cell-averaged FV quantities via exact reference quadrature $u_{\text{FV}} = 2^{-\text{ND}} \sum_{\mathbf{a}} \left(\prod_{d=1}^{\text{ND}} w_{a_d}\right) u_{\mathbf{a}}$.
