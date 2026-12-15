@@ -22,10 +22,10 @@ Because both solvers share a single `AMReX.AmrCore`, adaptive mesh refinement mu
 
 ## MPI Execution
 
-All four coupled backends support distributed MPI parallelism through AMReX (`MPICH_jll`). Ensure you launch with the AMReX-matched `MPICH_jll.mpiexec()` environment:
+All four coupled backends support distributed MPI parallelism through AMReX (`jlamrex_jll` / `MPIPreferences`). Ensure you launch with the AMReX-matched `mpiexec` environment:
 
 ```bash
-julia --project=. -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi.jl`)'
+julia --project=. -e 'using AMReX; mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary)); run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi.jl`)'
 ```
 
 Key MPI design guarantees in `LingXiaoCoupling`:

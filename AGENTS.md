@@ -10,10 +10,10 @@ See [README.md](./README.md) for the overview of `LingXiaoCoupling.jl` (shared-`
 - Respect manual user edits to code you wrote; explain concerns and ask before reintroducing modified or deleted code.
 
 # Dependencies and environments
-- Never edit `Manifest.toml` manually. Manage dependencies with `Pkg.add` and `Pkg.rm`; edit [Project.toml](./Project.toml) directly only for `[compat]` (keep `run_hygiene_checks` passing; minimum supported Julia version is `1.11`).
+- Never edit `Manifest.toml` manually. Manage dependencies with `Pkg.add` and `Pkg.rm`; edit [Project.toml](./Project.toml) directly only for `[compat]` (keep `run_hygiene_checks` passing; minimum supported Julia version is `1.13`).
 - Keep test-only packages (`LingXiaoTest`, `Random`, `StaticArrays`, `Test`) in `[extras]`/`[targets]`.
 
 # Testing
 - Full single-rank test suite (Aqua/ExplicitImports hygiene, API docstring coverage, shared `AmrCore` bit marking, 1-way/2-way stepping, multi-level AMR `regrid_coupled!`, and `@inferred`/`0 B` allocation checks): `julia --project=. -e 'using Pkg; Pkg.test()'`
 - 1- and 2-rank MPI test suite ([test/test_mpi.jl](./test/test_mpi.jl), matching [`.github/workflows/mpi.yml`](./.github/workflows/mpi.yml)):
-  `julia --project=. -e 'using AMReX; run(`$(AMReX.AMReX_jll.MPICH_jll.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi.jl`)'`
+  `julia --project=. -e 'using AMReX; mpi = getfield(AMReX.jlamrex_jll, Symbol(AMReX.jlamrex_jll.MPIPreferences.binary)); run(`$(mpi.mpiexec()) -n 2 env -u LD_LIBRARY_PATH $(Base.julia_cmd()) --project=. test/test_mpi.jl`)'`
