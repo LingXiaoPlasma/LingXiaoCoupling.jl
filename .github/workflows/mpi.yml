@@ -8,9 +8,9 @@ on:
 
 jobs:
   mpi:
-    uses: henry2004y/LingXiaoDotGithub/.github/workflows/ci-mpi.yml@main
+    uses: LingXiaoPlasma/.github/.github/workflows/ci-mpi.yml@main
     with:
       mpi-provider: 'mpich_jll'
       ranks: '[1, 2]'
       script: 'test/test_mpi.jl'
-      registry-url: 'https://github.com/henry2004y/LingXiaoRegistry.git'
+      registry-url: 'https://github.com/LingXiaoPlasma/LingXiaoRegistry.git'

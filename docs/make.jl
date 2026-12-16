@@ -39,10 +39,10 @@ try
     makedocs(;
         modules = [LingXiaoCoupling],
         authors = "Hongyang Zhou <hyzhou@umich.edu> and contributors",
-        repo = has_git ? Remotes.GitHub("henry2004y", "LingXiaoCoupling.jl") : "",
+        repo = has_git ? Remotes.GitHub("LingXiaoPlasma", "LingXiaoCoupling.jl") : "",
         sitename = "LingXiaoCoupling.jl",
         format = DocumenterVitepress.MarkdownVitepress(
-            repo = "github.com/henry2004y/LingXiaoCoupling.jl",
+            repo = "github.com/LingXiaoPlasma/LingXiaoCoupling.jl",
             devbranch = "main",
             devurl = "dev",
             build_vitepress = get(ENV, "BUILD_VITEPRESS", "true") == "true",
@@ -72,7 +72,7 @@ try
     )
 
     DocumenterVitepress.deploydocs(;
-        repo = "github.com/henry2004y/LingXiaoCoupling.jl",
+        repo = "github.com/LingXiaoPlasma/LingXiaoCoupling.jl",
         target = joinpath(@__DIR__, "build"),
         branch = "gh-pages",
         devbranch = "main",
