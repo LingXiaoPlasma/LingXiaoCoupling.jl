@@ -18,8 +18,8 @@ using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MultiIonEq, average_do
     eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz,
     iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, regrid!, use_aniso,
     use_pe
-using LingXiaoHermite: LingXiaoHermite, HermiteGrid, HermiteSimulation, HermiteSpecies,
-    KoshkarovCubicCollisions, NoCollisions, compute_cfl_dt, compute_moments!,
+using LingXiaoHermite: LingXiaoHermite, CubicCollisions, HermiteGrid, HermiteSimulation,
+    HermiteSpecies, NoCollisions, compute_cfl_dt, compute_moments!,
     extract_hermite_moments!, fill_em_ghosts!, fill_maxwellian_1d_coeffs!
 using TimerOutputs: TimerOutput, @timeit
 
@@ -191,7 +191,7 @@ function _auto_hermite_species(
     g_vte = max(1.0e-4, Float64(AMReX.parallel_reduce_max_real(vte_max)))
     ai = 1.25 * sqrt(2.0) * g_vti
     ae = 1.25 * sqrt(2.0) * g_vte
-    coll = nu > 0.0 ? KoshkarovCubicCollisions(nu) : NoCollisions()
+    coll = nu > 0.0 ? CubicCollisions(nu) : NoCollisions()
     sp_e = HermiteSpecies(:e; q = -1.0, m = 1.0, Nv = nv3, alpha = (ae, ae, ae), collisions = coll, FT = FT)
     sp_i = HermiteSpecies(:i; q = 1.0, m = mu, Nv = nv3, alpha = (ai, ai, ai), collisions = coll, FT = FT)
     return HermiteSpecies{FT}[sp_e, sp_i]

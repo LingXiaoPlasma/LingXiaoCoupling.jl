@@ -76,7 +76,7 @@ Construct an exact [`UnitBridge`](@ref) between `u_primary` and `u_secondary`:
   - `secondary_kind === :pic` with `FiveMomentPhysics`/`SixMomentPhysics`/`TenMomentPhysics`
     (`c_light = c_F`): `s_t = c_F, s_v = 1/c_F, s_P = 1/c_F^2, s_B = √(4π)/c_F, s_E = √(4π)/c_F^2`.
   - `secondary_kind === :boltzx`: identity bridge (`1.0`).
-  - `secondary_kind === :hermite`: Koshkarov Alfvénic bridge parameterized by `wpe_wce` and `mass_ratio`.
+  - `secondary_kind === :hermite`: electron-inertial Alfvénic bridge parameterized by `wpe_wce` and `mass_ratio`.
 """
 function build_unit_bridge(
         u_p::MhdUnits,
