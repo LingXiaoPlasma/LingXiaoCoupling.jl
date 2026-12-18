@@ -3,5 +3,6 @@ Manifest.toml
 node_modules/
 package.json
 package-lock.json
-src/.vitepress/
+src/.vitepress/cache/
+src/.vitepress/dist/
 src/examples/
