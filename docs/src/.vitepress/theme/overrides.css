@@ -1,0 +1,23 @@
+/* Override default DocumenterVitepress styles here.
+   This file is loaded after style.css, so rules here take precedence. */
+
+/* Use the full hero container width when no hero image is configured */
+.VPHero:not(.has-image) .main {
+  width: 100%;
+  max-width: none;
+}
+
+.VPHero:not(.has-image) .name,
+.VPHero:not(.has-image) .clip,
+.VPHero:not(.has-image) .text {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.VPHero:not(.has-image) .text {
+  text-wrap: balance;
+}
+
+.VPHero:not(.has-image) .tagline {
+  max-width: 100%;
+}
