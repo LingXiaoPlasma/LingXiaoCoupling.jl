@@ -102,20 +102,18 @@ export step!, save_checkpoint!, load_checkpoint!, get_timer, reset_timer!, print
         _ = CouplingConfig()
         _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); secondary_kind = :pic)
         PhysT = typeof(MhdPhysics(MhdEq))
-        for LimT in (MinmodLimiter, McLimiter, Mc3Limiter), FlxT in (HlldFlux, RusanovFlux)
-            FS = FluidSolver{MhdEq, LimT, FlxT, PhysT, NormalizedUnits, Nothing}
-            for ST in (Tuple{},)
-                SimT = CoupledMhdPicSimulation{MhdEq, FS, HybridSimulation, ST}
-                precompile(CoupledMhdPicSimulation, (FS, Vector{SpeciesConfig}))
-                precompile(Core.kwcall, (NamedTuple{(:pic_shapes,), Tuple{Tuple{}}}, Type{CoupledMhdPicSimulation}, FS, Vector{SpeciesConfig}))
-                precompile(mark_pic_region!, (SimT,))
-                precompile(extract_pic_coupling_state!, (SimT, Int))
-                precompile(inject_pic_feedback!, (SimT, Int))
-                precompile(sync_fluid_to_pic!, (SimT,))
-                precompile(sync_pic_to_fluid!, (SimT,))
-                precompile(couple!, (SimT, Symbol))
-                precompile(step!, (SimT, Float64))
-            end
+        FS = FluidSolver{MhdEq, PhysT}
+        for ST in (Tuple{},)
+            SimT = CoupledMhdPicSimulation{MhdEq, FS, HybridSimulation, ST}
+            precompile(CoupledMhdPicSimulation, (FS, Vector{SpeciesConfig}))
+            precompile(Core.kwcall, (NamedTuple{(:pic_shapes,), Tuple{Tuple{}}}, Type{CoupledMhdPicSimulation}, FS, Vector{SpeciesConfig}))
+            precompile(mark_pic_region!, (SimT,))
+            precompile(extract_pic_coupling_state!, (SimT, Int))
+            precompile(inject_pic_feedback!, (SimT, Int))
+            precompile(sync_fluid_to_pic!, (SimT,))
+            precompile(sync_pic_to_fluid!, (SimT,))
+            precompile(couple!, (SimT, Symbol))
+            precompile(step!, (SimT, Float64))
         end
     end
 end
