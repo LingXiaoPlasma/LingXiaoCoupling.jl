@@ -553,7 +553,7 @@ function _sync_fluid_to_hybrid_fields_core!(
             src_u1 = fluid.state_new[lev + 1]
             src_u0 = has_snap ? snapshot.state_t0[lev + 1] : src_u1
             cB = pic.center_B[lev + 1]
-            cPe = pic.center_Pe_state[lev + 1]
+            cPe = use_pe_eq ? pic.center_Pe_state[lev + 1] : cB
             cs = pgrid.cell_status[lev + 1]
             b0_mf = has_pic_b0 ? pic.b0.center_B0[lev + 1] : cB
             plo = AMReX.prob_lo(fgrid, lev)
@@ -1279,7 +1279,7 @@ function _sync_hybrid_to_fluid_core!(
             dst_u = fluid.state_new[lev + 1]
             cB = pic.center_B[lev + 1]
             nMom = pic.node_plasma[itot][lev + 1]
-            cPe = pic.center_Pe_state[lev + 1]
+            cPe = use_pe_eq ? pic.center_Pe_state[lev + 1] : cB
             cs = pgrid.cell_status[lev + 1]
             b0_mf = has_pic_b0 ? pic.b0.center_B0[lev + 1] : cB
             w_mf = has_blend ? sdf_weights[lev + 1] : cPe
@@ -1298,7 +1298,7 @@ function _sync_hybrid_to_fluid_core!(
                     cs_arr = AMReX.iarray4(cs, mfi)
                     pic_b = AMReX.array4(cB, mfi)
                     pic_m = AMReX.array4(nMom, mfi)
-                    pe_arr = AMReX.array4(cPe, mfi)
+                    pe_arr = use_pe_eq ? AMReX.array4(cPe, mfi) : pic_b
                     b0_arr = AMReX.array4(b0_mf, mfi)
                     w_arr = AMReX.array4(w_mf, mfi)
                     _inject_pic_to_fluid_fab!(
