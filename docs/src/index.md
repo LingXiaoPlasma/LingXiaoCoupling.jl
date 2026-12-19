@@ -6,6 +6,9 @@ hero:
   name: "LingXiaoCoupling.jl"
   text: "Shared-AMReX Multi-Solver Plasma Coupling"
   tagline: "Uniting finite-volume MHD and multi-fluid models with Hybrid-PIC, Full-PIC, Hybrid-Vlasov DG, and AW-Hermite DG kinetic solvers on a single AMReX.AmrCore hierarchy."
+  image:
+    src: /logo.svg
+    alt: LingXiaoPlasma logo
   actions:
     - theme: brand
       text: Coupling Concepts
@@ -37,7 +40,7 @@ features:
 
 # Overview
 
-**LingXiaoCoupling.jl** provides a systematic, composable multi-model coupling layer across the **LingXiaoPlasma** ecosystem. Because `LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, and `LingXiaoHermite` all wrap `AMReX.jl`, coupled simulations share a single underlying `AMReX.JlAmrCoreAllocated` hierarchy (`fluid.grid.amr === secondary.grid.amr`), coordinate active and buffer domain masks via `LingXiaoBase.Bit` cell flags, and execute together across serial and MPI ranks.
+**LingXiaoCoupling.jl** provides a systematic, composable multi-model coupling layer across the **LingXiaoPlasma** (**灵鸮 / 凌霄**, *Língxiāo*) ecosystem. Because `LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, and `LingXiaoHermite` all wrap `AMReX.jl`, coupled simulations share a single underlying `AMReX.JlAmrCoreAllocated` hierarchy (`fluid.grid.amr === secondary.grid.amr`), coordinate active and buffer domain masks via `LingXiaoBase.Bit` cell flags, and execute together across serial and MPI ranks.
 
 ## Supported Model Combinations
 

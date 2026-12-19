@@ -1,6 +1,8 @@
+<img align="right" src="docs/src/assets/logo.svg" alt="LingXiaoPlasma logo" width="110">
+
 # LingXiaoCoupling.jl
 
-Native Julia shared-grid (`AMReX.AmrCore`) multi-solver coupling layer uniting `LingXiaoFluid.jl` (multi-level FV MHD and multi-fluid solvers) with kinetic plasma solvers across serial and MPI runs with zero C++ glue.
+Native Julia shared-grid (`AMReX.AmrCore`) multi-solver coupling layer for the **LingXiaoPlasma** (**灵鸮 / 凌霄**, *Língxiāo*) ecosystem uniting `LingXiaoFluid.jl` (multi-level FV MHD and multi-fluid solvers) with kinetic plasma solvers across serial and MPI runs with zero C++ glue.
 
 ## Features
 
