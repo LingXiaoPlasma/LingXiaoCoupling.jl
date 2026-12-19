@@ -20,8 +20,8 @@ exterior points use Fluid's `state_new`.
 mutable struct CoupledIonosphereManager{FT <: AbstractFloat, FM <: AbstractIonosphereFieldModel}
     solver::IonosphereSolver{FT}
     field_model::FM
-    fluid_coupler::FluidIonosphereCoupler{FT, FM}
-    pic_coupler::PICIonosphereCoupler{FT, FM}
+    fluid_coupler::FluidIonosphereCoupler{FT, FM, IonosphereSolver{FT}}
+    pic_coupler::PICIonosphereCoupler{FT, IonosphereSolver{FT}, FM}
     r_fac::Float64
     cadence_steps::Int
     cadence_dt::Float64
