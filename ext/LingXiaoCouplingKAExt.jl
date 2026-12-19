@@ -1,17 +1,15 @@
 module LingXiaoCouplingKAExt
 
 using KernelAbstractions: KernelAbstractions, @index, @kernel, @localmem, @synchronize
-using Adapt: adapt
 using AMReX: AMReX, n_levels
-using IonosphereElectrodynamics: eval_B0
 using LingXiaoBase: Bit, BoxShape
 using LingXiaoFluid: LingXiaoFluid, AbstractSingleFluidMhd, FluidSolver, MultiIonEq,
     cell_center, eval_b0, has_b0, iBx, iBy, iBz, iEx, iEy, iEz, use_aniso, use_b, use_pe
 using LingXiaoPIC: LingXiaoPIC, HybridSimulation, PICGrid, apply_fake2d_k_clamp!,
     eval_b0 as eval_pic_b0, iMx_, iMy_, iMz_, iPxx_, iPxy_, iPxz_, iPyy_, iPyz_, iPzz_,
     iRho_, polytropic_closure
-using LingXiaoCoupling: LingXiaoCoupling, AbstractCoupledSimulation, CompositeDetector,
-    CoupledIonosphereManager, CouplingConfig, CouplingRegion, CurrentDensityDetector,
+using LingXiaoCoupling: LingXiaoCoupling, CompositeDetector,
+    CouplingConfig, CouplingRegion, CurrentDensityDetector,
     FullPICSimulation, FunctionDetector, MagneticShearDetector, MhdFullPicAdapterState,
     MhdPicAdapterState, MhdTimeSnapshot, MultiFluidEMEq, PressureGradientDetector,
     UnitBridge, _detect_cell, _fill_sdf_weights_fab!, _make_box_shape, _mhd_bulk_state,
@@ -22,7 +20,7 @@ import LingXiaoCoupling: _gpu_clear_new_cells_bit!, _gpu_clear_node_region_bits!
     _gpu_compute_box_cell_costs!, _gpu_compute_sdf_weights!,
     _gpu_copy_fluid_B_Pe_to_hybrid!, _gpu_copy_fluid_B_to_fullpic!,
     _gpu_copy_fluid_E_to_node_mf!, _gpu_detect_kinetic_boxes_local!,
-    _gpu_extract_coupled_fac!, _gpu_fill_fullpic_mhd_seed!,
+    _gpu_fill_fullpic_mhd_seed!,
     _gpu_fill_fullpic_multifluid_seed!, _gpu_fill_hybrid_seed_arrays!,
     _gpu_inject_fullpic_mhd_to_fluid!, _gpu_inject_fullpic_multifluid_to_fluid!,
     _gpu_inject_hybrid_to_fluid!, _gpu_pin_hybrid_exterior_moments!,
