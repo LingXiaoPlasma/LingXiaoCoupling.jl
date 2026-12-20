@@ -52,6 +52,7 @@ include("interface.jl")
 include("fv_dg_ops.jl")
 include("mhd_pic.jl")
 include("mhd_fullpic.jl")
+include("fluid_fluid.jl")
 include("space_weather.jl")
 include("dynamic_region.jl")
 include("io.jl")
@@ -84,7 +85,8 @@ export sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, compute_kine
 export advance_kinetic_substep!, sync_kinetic_to_fluid!, regrid_secondary!
 export fv_to_dg_gll!, dg_gll_to_fv
 export CoupledMhdPicSimulation, MhdFullPicAdapterState, CoupledMhdImplicitPicSimulation,
-    CoupledMhdExplicitPicSimulation, CoupledMhdBoltzXSimulation, CoupledMhdHermiteSimulation
+    CoupledMhdExplicitPicSimulation, CoupledMhdBoltzXSimulation, CoupledMhdHermiteSimulation,
+    FluidFluidAdapterState, CoupledFluidSimulation
 export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
 export sync_fluid_to_pic!, sync_pic_to_fluid!
 export CoupledIonosphereManager, attach_coupled_ionosphere!, extract_coupled_fac!,
