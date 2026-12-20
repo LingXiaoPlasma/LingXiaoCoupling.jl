@@ -13,14 +13,19 @@ import LingXiaoCoupling: CoupledMhdHermiteSimulation, CoupledSimulation, Couplin
     _save_secondary_checkpoint!, _tag_new_cells_bit!, _clear_new_cells_bit!,
     _update_pic_dynamic_delta!,
     active_coupling_levels, advance_kinetic_substep!,
-    build_unit_bridge, compute_kinetic_dt, dg_gll_to_fv,
+    build_unit_bridge, compute_kinetic_dt, coupling_region_mask, dg_gll_to_fv,
     mark_coupling_region!, regrid_secondary!,
     sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, sync_kinetic_to_fluid!,
     validate_coupling_config, verify_shared_grid
-using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MhdMultiSpeciesEq, MultiIonEq, average_down!,
-    eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz,
-    iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nspecies,
-    use_aniso, use_pe
+using LingXiaoFluid: AbstractSingleFluidMhd, FiveMomentEq, FluidSolver, MhdMultiSpeciesEq,
+    MultiIonEq, SixMomentEq, TenMomentEq, average_down!,
+    eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iEx, iEy, iEz,
+    iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar, iFluidPxx, iFluidPxy, iFluidPxz,
+    iFluidPyy, iFluidPyz, iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz,
+    iSp0, nfluid, nspecies, use_aniso, use_pe
+
+const _HermiteMultiFluidEMEq = Union{FiveMomentEq, SixMomentEq, TenMomentEq}
+const _HermitePrimaryEq = Union{AbstractSingleFluidMhd, MultiIonEq, _HermiteMultiFluidEMEq}
 using LingXiaoHermite: LingXiaoHermite, CubicCollisions, HermiteGrid, HermiteSimulation,
     HermiteSpecies, NoCollisions, compute_cfl_dt, compute_moments!,
     extract_hermite_moments!, fill_em_ghosts!, fill_maxwellian_1d_coeffs!, init_background_B!
@@ -48,16 +53,47 @@ mutable struct MhdHermiteAdapterState
     old_coupling_level::Int
     has_regrid_snap::Bool
     uncovered_cache::Dict{UInt64, Any}
+    species_to_fluid::Vector{Int}
 end
 
-function MhdHermiteAdapterState()
+function MhdHermiteAdapterState(; species_to_fluid::Vector{Int} = Int[])
     return MhdHermiteAdapterState(
         nothing, nothing, nothing, nothing,
         nothing, nothing, nothing, nothing, nothing, nothing, nothing,
         Float64[], Float64[], Float64[],
         AMReX.JlMultiFabAllocated[], Any[], nothing, nothing, 0, false,
-        Dict{UInt64, Any}(),
+        Dict{UInt64, Any}(), copy(species_to_fluid),
     )
+end
+
+function _build_hermite_s2f(fluid::FluidSolver{Eq}, hermite::HermiteSimulation, species_to_fluid::Vector{Int})::Vector{Int} where {Eq}
+    nspec = length(hermite.species_states)
+    if !isempty(species_to_fluid)
+        length(species_to_fluid) == nspec || throw(
+            ArgumentError("species_to_fluid length ($(length(species_to_fluid))) must equal number of Hermite species ($nspec).")
+        )
+        return copy(species_to_fluid)
+    end
+    !(Eq <: _HermiteMultiFluidEMEq) && return Int[]
+    nf = nfluid(Eq)
+    s2f = zeros(Int, nspec)
+    f_pos = findfirst(f -> fluid.phys.q_over_m[f] >= 0.0, 1:nf)
+    f_neg = findfirst(f -> fluid.phys.q_over_m[f] < 0.0, 1:nf)
+    for s in 1:nspec
+        sp = hermite.species_states[s].species
+        if nspec == nf
+            if Float64(sp.q) >= 0.0 && f_pos !== nothing && Float64(hermite.species_states[1].species.q) < 0.0
+                s2f[s] = f_pos
+            elseif Float64(sp.q) < 0.0 && f_neg !== nothing && Float64(hermite.species_states[1].species.q) < 0.0
+                s2f[s] = f_neg
+            else
+                s2f[s] = s
+            end
+        else
+            s2f[s] = Float64(sp.q) >= 0.0 ? something(f_pos, clamp(s, 1, nf)) : something(f_neg, clamp(s, 1, nf))
+        end
+    end
+    return s2f
 end
 
 function _populate_hermite_b0_from_fluid!(
@@ -139,8 +175,16 @@ function CoupledSimulation(
         config::CouplingConfig = CouplingConfig(; blend_width = Float64(blend_width)),
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
+        species_to_fluid::Vector{Int} = Int[],
+    ) where {Eq <: _HermitePrimaryEq, ND}
     verify_shared_grid(fluid.grid, hermite.grid)
+    if fluid.grid.is_gpu && Eq <: _HermiteMultiFluidEMEq
+        throw(
+            ArgumentError(
+                "GPU coupling for Five/Six/TenMomentEq ↔ Hermite is not yet supported; run on CPU."
+            )
+        )
+    end
     fluid.grid.ndim == ND || throw(
         ArgumentError(
             "Spatial dimension mismatch: FluidSolver has ND=$(fluid.grid.ndim), Hermite has ND=$ND."
@@ -161,7 +205,8 @@ function CoupledSimulation(
             rho_includes_electrons = true,
         ) :
         unit_bridge
-    state = MhdHermiteAdapterState()
+    s2f = _build_hermite_s2f(fluid, hermite, species_to_fluid)
+    state = MhdHermiteAdapterState(; species_to_fluid = s2f)
     sim = CoupledSimulation{typeof(fluid), typeof(hermite), typeof(reg.shapes), MhdHermiteAdapterState}(
         fluid, hermite, reg, config, bridge,
         AMReX.JlMultiFabAllocated[], MhdTimeSnapshot(), state,
@@ -190,11 +235,37 @@ function _auto_hermite_species(
         mass_ratio::Float64,
         nu::Float64,
         ::Type{FT},
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, FT <: AbstractFloat}
+    ) where {Eq <: _HermitePrimaryEq, FT <: AbstractFloat}
     L = coupling_level + 1
     src = fluid.state_new[L]
     mu = mass_ratio
-    vti_max, vte_max = if fluid.grid.is_gpu
+    vti_max, vte_max = if Eq <: _HermiteMultiFluidEMEq
+        nf = nfluid(Eq)
+        vti_loc = 0.0
+        vte_loc = 0.0
+        s_rho = bridge.s_rho
+        s_P = bridge.s_P
+        AMReX.each_fab(src) do _, vbx, u1a
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                for f in 1:nf
+                    rf = max(1.0e-30, Float64(u1a[i, j, k, iFluidRho(Eq, f)]) * s_rho)
+                    pf = if Eq <: TenMomentEq
+                        (Float64(u1a[i, j, k, iFluidPxx(Eq, f)]) + Float64(u1a[i, j, k, iFluidPyy(Eq, f)]) + Float64(u1a[i, j, k, iFluidPzz(Eq, f)])) / 3.0
+                    else
+                        Float64(u1a[i, j, k, iFluidP(Eq, f)])
+                    end
+                    vt = sqrt(max(1.0e-12, max(1.0e-12, pf * s_P) / rf))
+                    if fluid.phys.q_over_m[f] >= 0.0
+                        vti_loc = max(vti_loc, vt)
+                    else
+                        vte_loc = max(vte_loc, vt)
+                    end
+                end
+            end
+        end
+        (vti_loc, vte_loc)
+    elseif fluid.grid.is_gpu
         _gpu_auto_hermite_vth_max(fluid, coupling_level, bridge, cfg, mass_ratio)
     else
         vti_loc = 0.0
@@ -250,7 +321,8 @@ function CoupledMhdHermiteSimulation(
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         hermite_units::Union{Nothing, AbstractUnitSystem} = nothing,
         init_state::Bool = true,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}}
+        species_to_fluid::Vector{Int} = Int[],
+    ) where {Eq <: _HermitePrimaryEq}
     ND = fluid.grid.ndim
     nv3 = Nv isa Int ? (Nv, Nv, Nv) : Nv
     mu = Float64(mass_ratio)
@@ -308,6 +380,7 @@ function CoupledMhdHermiteSimulation(
     sim = CoupledSimulation(
         fluid, hermite;
         region = reg, config = cfg, unit_bridge = bridge, init_fields = false,
+        species_to_fluid = species_to_fluid,
     )
     if init_state
         sync_fluid_to_kinetic_state!(sim, 1.0; mode = :init)
@@ -319,6 +392,28 @@ end
 # ------------------------------------------------------------------------------
 # Fluid -> Hermite Field & Ghost Synchronization
 # ------------------------------------------------------------------------------
+
+@inline function _fluid_eb_cell(
+        u0_a, u1_a, phys, i::Int, j::Int, k::Int,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        t_frac::Float64, has_snap::Bool, has_fb0::Bool,
+        bridge::UnitBridge, ::Type{Eq},
+    ) where {Eq <: _HermiteMultiFluidEMEq}
+    bx_M = _mhd_val(u0_a, u1_a, i, j, k, iBx(Eq), t_frac, has_snap)
+    by_M = _mhd_val(u0_a, u1_a, i, j, k, iBy(Eq), t_frac, has_snap)
+    bz_M = _mhd_val(u0_a, u1_a, i, j, k, iBz(Eq), t_frac, has_snap)
+    if has_fb0
+        b0 = eval_b0(phys, cell_center(plo, dx, i, j, k)...)
+        bx_M += b0[1]; by_M += b0[2]; bz_M += b0[3]
+    end
+    ex_M = _mhd_val(u0_a, u1_a, i, j, k, iEx(Eq), t_frac, has_snap)
+    ey_M = _mhd_val(u0_a, u1_a, i, j, k, iEy(Eq), t_frac, has_snap)
+    ez_M = _mhd_val(u0_a, u1_a, i, j, k, iEz(Eq), t_frac, has_snap)
+    return (
+        ex_M * bridge.s_E, ey_M * bridge.s_E, ez_M * bridge.s_E,
+        bx_M * bridge.s_B, by_M * bridge.s_B, bz_M * bridge.s_B,
+    )
+end
 
 @inline function _fluid_eb_cell(
         u0_a, u1_a, phys, i::Int, j::Int, k::Int,
@@ -358,7 +453,7 @@ function _fill_hermite_em_ghosts_from_fluid!(
         bridge::UnitBridge,
         cfg::CouplingConfig,
         t_frac::Float64,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
+    ) where {Eq <: _HermitePrimaryEq, ND}
     fluid.grid.is_gpu && return _gpu_fill_hermite_em_ghosts_from_fluid!(
         fields, hgrid, fluid, snap, bridge, cfg, t_frac,
     )
@@ -449,7 +544,8 @@ function _write_hermite_exterior_em_from_fluid!(
         cfg::CouplingConfig,
         t_frac::Float64,
         overwrite_all::Bool,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
+        cs_levels::AbstractVector{<:AMReX.JliMultiFab} = fluid.grid.cell_status,
+    ) where {Eq <: _HermitePrimaryEq, ND}
     hgrid = hermite.grid
     lev = hgrid.coupling_level
     L = lev + 1
@@ -459,7 +555,7 @@ function _write_hermite_exterior_em_from_fluid!(
     has_snap = snap.valid && cfg.time_interp_mhd && length(snap.state_t0) == nlev
     src_u1 = fluid.state_new[L]
     src_u0 = has_snap ? snap.state_t0[L] : src_u1
-    cs = fgrid.cell_status[L]
+    cs = cs_levels[L]
     has_fb0 = has_b0(phys)
     plo = AMReX.prob_lo(fgrid, lev)
     dx = AMReX.cell_size(fgrid, lev)
@@ -512,7 +608,7 @@ function sync_fluid_to_kinetic_fields!(
     )
     _write_hermite_exterior_em_from_fluid!(
         sim.secondary, sim.primary, sim.snapshot, sim.unit_bridge,
-        sim.config, Float64(t_frac), overwrite_all,
+        sim.config, Float64(t_frac), overwrite_all, coupling_region_mask(sim),
     )
     return sim
 end
@@ -615,11 +711,66 @@ end
 
 @inline k_safe(ND::Int, kc::Int) = ND <= 2 ? 0 : kc
 
+@inline function _extract_multifluid_10m_cell(
+        u0_a, u1_a, i::Int, j::Int, kc::Int, f::Int,
+        t_frac::Float64, has_snap::Bool, bridge::UnitBridge,
+        ms::Float64, ::Type{Eq},
+    ) where {Eq <: _HermiteMultiFluidEMEq}
+    rf = max(1.0e-30, _mhd_val(u0_a, u1_a, i, j, kc, iFluidRho(Eq, f), t_frac, has_snap) * bridge.s_rho)
+    inv_rf = inv(rf)
+    vx = _mhd_val(u0_a, u1_a, i, j, kc, iFluidMx(Eq, f), t_frac, has_snap) * (bridge.s_rho * bridge.s_v) * inv_rf
+    vy = _mhd_val(u0_a, u1_a, i, j, kc, iFluidMy(Eq, f), t_frac, has_snap) * (bridge.s_rho * bridge.s_v) * inv_rf
+    vz = _mhd_val(u0_a, u1_a, i, j, kc, iFluidMz(Eq, f), t_frac, has_snap) * (bridge.s_rho * bridge.s_v) * inv_rf
+    sP = bridge.s_P
+    pmin = 1.0e-12
+    pxx, pyy, pzz, pxy, pxz, pyz = if Eq <: FiveMomentEq
+        p = max(pmin, _mhd_val(u0_a, u1_a, i, j, kc, iFluidP(Eq, f), t_frac, has_snap) * sP)
+        (p, p, p, 0.0, 0.0, 0.0)
+    elseif Eq <: SixMomentEq
+        p_iso = max(pmin, _mhd_val(u0_a, u1_a, i, j, kc, iFluidP(Eq, f), t_frac, has_snap) * sP)
+        p_par = max(pmin, _mhd_val(u0_a, u1_a, i, j, kc, iFluidPpar(Eq, f), t_frac, has_snap) * sP)
+        p_perp = max(pmin, 0.5 * (3.0 * p_iso - p_par))
+        bx = _mhd_val(u0_a, u1_a, i, j, kc, iBx(Eq), t_frac, has_snap)
+        by = _mhd_val(u0_a, u1_a, i, j, kc, iBy(Eq), t_frac, has_snap)
+        bz = _mhd_val(u0_a, u1_a, i, j, kc, iBz(Eq), t_frac, has_snap)
+        b2 = bx * bx + by * by + bz * bz
+        if b2 > 1.0e-24
+            inv_b2 = inv(b2)
+            bhx = bx * sqrt(inv_b2); bhy = by * sqrt(inv_b2); bhz = bz * sqrt(inv_b2)
+            dp = p_par - p_perp
+            (
+                p_perp + dp * bhx * bhx,
+                p_perp + dp * bhy * bhy,
+                p_perp + dp * bhz * bhz,
+                dp * bhx * bhy,
+                dp * bhx * bhz,
+                dp * bhy * bhz,
+            )
+        else
+            (p_iso, p_iso, p_iso, 0.0, 0.0, 0.0)
+        end
+    else
+        (
+            max(pmin, _mhd_val(u0_a, u1_a, i, j, kc, iFluidPxx(Eq, f), t_frac, has_snap) * sP),
+            max(pmin, _mhd_val(u0_a, u1_a, i, j, kc, iFluidPyy(Eq, f), t_frac, has_snap) * sP),
+            max(pmin, _mhd_val(u0_a, u1_a, i, j, kc, iFluidPzz(Eq, f), t_frac, has_snap) * sP),
+            _mhd_val(u0_a, u1_a, i, j, kc, iFluidPxy(Eq, f), t_frac, has_snap) * sP,
+            _mhd_val(u0_a, u1_a, i, j, kc, iFluidPxz(Eq, f), t_frac, has_snap) * sP,
+            _mhd_val(u0_a, u1_a, i, j, kc, iFluidPyz(Eq, f), t_frac, has_snap) * sP,
+        )
+    end
+    n_s = rf / max(ms, 1.0e-30)
+    vTx = sqrt(max(pmin, pxx * inv_rf))
+    vTy = sqrt(max(pmin, pyy * inv_rf))
+    vTz = sqrt(max(pmin, pzz * inv_rf))
+    return n_s, vx, vy, vz, vTx, vTy, vTz, pxy, pxz, pyz
+end
+
 function sync_fluid_to_kinetic_state!(
         sim::CoupledSimulation{<:FluidSolver{Eq}, <:HermiteSimulation{ND}},
         t_frac::Real = 1.0;
         mode::Symbol = :buffer,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
+    ) where {Eq <: _HermitePrimaryEq, ND}
     fluid = sim.primary
     hsim = sim.secondary
     hgrid = hsim.grid
@@ -632,7 +783,7 @@ function sync_fluid_to_kinetic_state!(
     has_snap = sim.snapshot.valid && sim.config.time_interp_mhd && length(sim.snapshot.state_t0) == nlev
     src_u1 = fluid.state_new[L]
     src_u0 = has_snap ? sim.snapshot.state_t0[L] : src_u1
-    cs = fgrid.cell_status[L]
+    cs = coupling_region_mask(sim)[L]
     dx = AMReX.cell_size(fgrid, lev)
     inv_2dx = (0.5 / dx[1], 0.5 / dx[2], 0.5 / dx[3])
     bridge = sim.unit_bridge
@@ -665,12 +816,15 @@ function sync_fluid_to_kinetic_state!(
         return sim
     end
 
-    for st in hsim.species_states
+    for (si, st) in enumerate(hsim.species_states)
         sp = st.species
         Mx, My, Mz = sp.M
         cx, cy, cz = _ensure_hermite_coeff_scratch!(state, sp.M)
         ux_b, uy_b, uz_b = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
         ax, ay, az = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
+        ms = Float64(sp.m)
+        m_vol = ms * ax * ay * az
+        f_idx = (Eq <: _HermiteMultiFluidEMEq && !isempty(state.species_to_fluid)) ? state.species_to_fluid[si] : 0
 
         AMReX.each_fab(src_u1) do mfi, vbx, u1_a
             gidx = Int(AMReX.grid_index(mfi))
@@ -689,20 +843,60 @@ function sync_fluid_to_kinetic_state!(
                 jg = first(ry) + jy - 1
                 kg = is_f2d ? 0 : (first(rz) + kz - 1)
                 pred(cs_a[ig, jg, kg, 1]) || continue
-                n_s, vx, vy, vz, vT = _species_maxwellian_params_cell(
-                    u0_a, u1_a, ig, jg, kg, inv_2dx, tf, has_snap,
-                    bridge, te_ti, wpe_wce, mu, sp, Val(ND), Eq,
-                )
-                fill_maxwellian_1d_coeffs!(cx, Mx, vx, vT, ux_b, ax)
-                fill_maxwellian_1d_coeffs!(cy, My, vy, vT, uy_b, ay)
-                fill_maxwellian_1d_coeffs!(cz, Mz, vz, vT, uz_b, az)
-                for p in 1:Mz, m in 1:My
-                    d_pm = n_s * cz[p] * cy[m]
-                    for n in 1:Mx
-                        val = FT(d_pm * cx[n])
+                if Eq <: _HermiteMultiFluidEMEq
+                    n_s, vx, vy, vz, vTx, vTy, vTz, pxy, pxz, pyz = _extract_multifluid_10m_cell(
+                        u0_a, u1_a, ig, jg, kg, f_idx, tf, has_snap, bridge, ms, Eq,
+                    )
+                    fill_maxwellian_1d_coeffs!(cx, Mx, vx, vTx, ux_b, ax)
+                    fill_maxwellian_1d_coeffs!(cy, My, vy, vTy, uy_b, ay)
+                    fill_maxwellian_1d_coeffs!(cz, Mz, vz, vTz, uz_b, az)
+                    for p in 1:Mz, m in 1:My
+                        d_pm = n_s * cz[p] * cy[m]
+                        for n in 1:Mx
+                            val = FT(d_pm * cx[n])
+                            for s in 1:nn
+                                C[n, m, p, s, ix, jy, kz] = val
+                                C0[n, m, p, s, ix, jy, kz] = val
+                            end
+                        end
+                    end
+                    if pxy != 0.0 && Mx >= 2 && My >= 2
+                        dc = FT((2.0 * pxy) / (m_vol * ax * ay))
                         for s in 1:nn
-                            C[n, m, p, s, ix, jy, kz] = val
-                            C0[n, m, p, s, ix, jy, kz] = val
+                            C[2, 2, 1, s, ix, jy, kz] += dc
+                            C0[2, 2, 1, s, ix, jy, kz] += dc
+                        end
+                    end
+                    if pxz != 0.0 && Mx >= 2 && Mz >= 2
+                        dc = FT((2.0 * pxz) / (m_vol * ax * az))
+                        for s in 1:nn
+                            C[2, 1, 2, s, ix, jy, kz] += dc
+                            C0[2, 1, 2, s, ix, jy, kz] += dc
+                        end
+                    end
+                    if pyz != 0.0 && My >= 2 && Mz >= 2
+                        dc = FT((2.0 * pyz) / (m_vol * ay * az))
+                        for s in 1:nn
+                            C[1, 2, 2, s, ix, jy, kz] += dc
+                            C0[1, 2, 2, s, ix, jy, kz] += dc
+                        end
+                    end
+                else
+                    n_s, vx, vy, vz, vT = _species_maxwellian_params_cell(
+                        u0_a, u1_a, ig, jg, kg, inv_2dx, tf, has_snap,
+                        bridge, te_ti, wpe_wce, mu, sp, Val(ND), Eq,
+                    )
+                    fill_maxwellian_1d_coeffs!(cx, Mx, vx, vT, ux_b, ax)
+                    fill_maxwellian_1d_coeffs!(cy, My, vy, vT, uy_b, ay)
+                    fill_maxwellian_1d_coeffs!(cz, Mz, vz, vT, uz_b, az)
+                    for p in 1:Mz, m in 1:My
+                        d_pm = n_s * cz[p] * cy[m]
+                        for n in 1:Mx
+                            val = FT(d_pm * cx[n])
+                            for s in 1:nn
+                                C[n, m, p, s, ix, jy, kz] = val
+                                C0[n, m, p, s, ix, jy, kz] = val
+                            end
                         end
                     end
                 end
@@ -725,7 +919,8 @@ function _fill_hermite_uncovered_traces!(
         wpe_wce::Float64,
         mu::Float64,
         adapter::MhdHermiteAdapterState,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
+        species_idx::Int = 0,
+    ) where {Eq <: _HermitePrimaryEq, ND}
     isempty(sp_state.uncovered_faces) && return nothing
     if fluid.grid.is_gpu
         _gpu_fill_hermite_uncovered_traces!(
@@ -787,20 +982,46 @@ function _fill_hermite_uncovered_traces!(
             nbr = uf.is_hi ? patch.z_hi_nbr : patch.z_lo_nbr
         end
 
-        n_s, vx, vy, vz, vT = _species_maxwellian_params_cell(
-            u0_a, u1_a, ig, jg, kc, inv_2dx, t_frac, has_snap,
-            bridge, te_ti, wpe_wce, mu, sp, Val(ND), Eq,
-        )
-        fill_maxwellian_1d_coeffs!(cx, Mx, vx, vT, ux_b, ax)
-        fill_maxwellian_1d_coeffs!(cy, My, vy, vT, uy_b, ay)
-        fill_maxwellian_1d_coeffs!(cz, Mz, vz, vT, uz_b, az)
-        nf = patch.n_face
-        t1 = uf.t1
-        t2 = uf.t2
-        @inbounds for f in 1:nf, p in 1:Mz, m in 1:My
-            d_pm = n_s * cz[p] * cy[m]
-            for n in 1:Mx
-                nbr[n, m, p, f, t1, t2] = FT(d_pm * cx[n])
+        if Eq <: _HermiteMultiFluidEMEq
+            f_idx = species_idx > 0 ? adapter.species_to_fluid[species_idx] : adapter.species_to_fluid[1]
+            ms = Float64(sp.m)
+            m_vol = ms * ax * ay * az
+            n_s, vx, vy, vz, vTx, vTy, vTz, pxy, pxz, pyz = _extract_multifluid_10m_cell(
+                u0_a, u1_a, ig, jg, kc, f_idx, t_frac, has_snap, bridge, ms, Eq,
+            )
+            fill_maxwellian_1d_coeffs!(cx, Mx, vx, vTx, ux_b, ax)
+            fill_maxwellian_1d_coeffs!(cy, My, vy, vTy, uy_b, ay)
+            fill_maxwellian_1d_coeffs!(cz, Mz, vz, vTz, uz_b, az)
+            nf = patch.n_face
+            t1 = uf.t1
+            t2 = uf.t2
+            @inbounds for f in 1:nf, p in 1:Mz, m in 1:My
+                d_pm = n_s * cz[p] * cy[m]
+                for n in 1:Mx
+                    nbr[n, m, p, f, t1, t2] = FT(d_pm * cx[n])
+                end
+            end
+            @inbounds for f in 1:nf
+                (pxy != 0.0 && Mx >= 2 && My >= 2) && (nbr[2, 2, 1, f, t1, t2] += FT((2.0 * pxy) / (m_vol * ax * ay)))
+                (pxz != 0.0 && Mx >= 2 && Mz >= 2) && (nbr[2, 1, 2, f, t1, t2] += FT((2.0 * pxz) / (m_vol * ax * az)))
+                (pyz != 0.0 && My >= 2 && Mz >= 2) && (nbr[1, 2, 2, f, t1, t2] += FT((2.0 * pyz) / (m_vol * ay * az)))
+            end
+        else
+            n_s, vx, vy, vz, vT = _species_maxwellian_params_cell(
+                u0_a, u1_a, ig, jg, kc, inv_2dx, t_frac, has_snap,
+                bridge, te_ti, wpe_wce, mu, sp, Val(ND), Eq,
+            )
+            fill_maxwellian_1d_coeffs!(cx, Mx, vx, vT, ux_b, ax)
+            fill_maxwellian_1d_coeffs!(cy, My, vy, vT, uy_b, ay)
+            fill_maxwellian_1d_coeffs!(cz, Mz, vz, vT, uz_b, az)
+            nf = patch.n_face
+            t1 = uf.t1
+            t2 = uf.t2
+            @inbounds for f in 1:nf, p in 1:Mz, m in 1:My
+                d_pm = n_s * cz[p] * cy[m]
+                for n in 1:Mx
+                    nbr[n, m, p, f, t1, t2] = FT(d_pm * cx[n])
+                end
             end
         end
     end
@@ -810,11 +1031,12 @@ end
 function _mask_hermite_rhs!(
         hsim::HermiteSimulation{ND},
         fluid::FluidSolver,
+        cs_levels::AbstractVector{<:AMReX.JliMultiFab} = fluid.grid.cell_status,
     ) where {ND}
     lev = hsim.grid.coupling_level
     fluid.grid.is_gpu && return _gpu_mask_hermite_rhs!(hsim, fluid)
     L = lev + 1
-    cs = fluid.grid.cell_status[L]
+    cs = cs_levels[L]
     nn = hsim.fields.n_nodes
     is_f2d = (ND <= 2)
 
@@ -887,11 +1109,15 @@ function advance_kinetic_substep!(
 
     mu = _infer_hermite_mass_ratio(hsim)
     ext_em_cb = (f, g) -> _fill_hermite_em_ghosts_from_fluid!(f, g, fluid, snap, bridge, cfg, tf)
-    ext_tr_cb = (st, g) -> _fill_hermite_uncovered_traces!(
-        st, g, fluid, snap, bridge, cfg, tf, hsim.wpe_wce, mu, sim.adapter_state,
-    )
-    post_cb = s -> _mask_hermite_rhs!(s, fluid)
-    active_mask = fluid.grid.cell_status[hsim.grid.coupling_level + 1]
+    ext_tr_cb = (st, g) -> begin
+        si = something(findfirst(s -> s === st, hsim.species_states), 0)
+        _fill_hermite_uncovered_traces!(
+            st, g, fluid, snap, bridge, cfg, tf, hsim.wpe_wce, mu, sim.adapter_state, si,
+        )
+    end
+    cs_levels = coupling_region_mask(sim)
+    post_cb = s -> _mask_hermite_rhs!(s, fluid, cs_levels)
+    active_mask = cs_levels[hsim.grid.coupling_level + 1]
 
     step!(
         hsim;
@@ -988,10 +1214,154 @@ function _write_hermite_fluid_cell!(
     return nothing
 end
 
+function _sync_hermite_to_multifluid!(
+        fluid::FluidSolver{Eq},
+        hsim::HermiteSimulation{ND},
+        state::MhdHermiteAdapterState,
+        sdf_weights::Vector{AMReX.JlMultiFabAllocated},
+        bridge::UnitBridge,
+        region::CouplingRegion,
+        lev::Int,
+        alpha_f::Float64,
+        cs_levels::AbstractVector{<:AMReX.JliMultiFab} = fluid.grid.cell_status,
+    ) where {Eq <: _HermiteMultiFluidEMEq, ND}
+    L = lev + 1
+    hgrid = hsim.grid
+    fgrid = fluid.grid
+    cs = cs_levels[L]
+    u_mf = fluid.state_new[L]
+    w_gll = hsim.basis_f64.w
+    plo = AMReX.prob_lo(fgrid, lev)
+    dx = AMReX.cell_size(fgrid, lev)
+    phys = fluid.phys
+    has_fb0 = has_b0(phys)
+    has_blend = region.blend_width > 0.0 && length(sdf_weights) >= L
+    sdf_mf = has_blend ? sdf_weights[L] : u_mf
+    is_f2d = (ND <= 2)
+    inv_rho = bridge.inv_rho
+    inv_m = bridge.inv_rho * bridge.inv_v
+    inv_P = bridge.inv_P
+    inv_B = bridge.inv_B
+    inv_E = bridge.inv_E
+    pmin = 1.0e-12
+    nf = nfluid(Eq)
+
+    _ensure_hermite_buffers!(state, hgrid)
+    # 1. Blend direct (E, B) onto active cells
+    AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+        cs_a = AMReX.iarray4(cs, mfi)
+        w_a = has_blend ? AMReX.array4(sdf_mf, mfi) : u_arr
+        bx_a = AMReX.array4(hsim.fields.Bx, mfi)
+        by_a = AMReX.array4(hsim.fields.By, mfi)
+        bz_a = AMReX.array4(hsim.fields.Bz, mfi)
+        ex_a = AMReX.array4(hsim.fields.Ex, mfi)
+        ey_a = AMReX.array4(hsim.fields.Ey, mfi)
+        ez_a = AMReX.array4(hsim.fields.Ez, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            kc = is_f2d ? 0 : k
+            st_b = cs_a[i, j, kc, 1]
+            (Bit.is_true_leaf(st_b) && Bit.is_kinetic_active(st_b)) || continue
+            eff_alpha = has_blend ? alpha_f * w_a[i, j, kc, 1] : alpha_f
+            eff_alpha > 0.0 || continue
+            om = 1.0 - eff_alpha
+            b0f = has_fb0 ? eval_b0(phys, cell_center(plo, dx, i, j, kc)...) : (0.0, 0.0, 0.0)
+            u_arr[i, j, kc, iBx(Eq)] = om * u_arr[i, j, kc, iBx(Eq)] + eff_alpha * (dg_gll_to_fv(bx_a, i, j, k, w_gll, Val(ND)) * inv_B - b0f[1])
+            u_arr[i, j, kc, iBy(Eq)] = om * u_arr[i, j, kc, iBy(Eq)] + eff_alpha * (dg_gll_to_fv(by_a, i, j, k, w_gll, Val(ND)) * inv_B - b0f[2])
+            u_arr[i, j, kc, iBz(Eq)] = om * u_arr[i, j, kc, iBz(Eq)] + eff_alpha * (dg_gll_to_fv(bz_a, i, j, k, w_gll, Val(ND)) * inv_B - b0f[3])
+            u_arr[i, j, kc, iEx(Eq)] = om * u_arr[i, j, kc, iEx(Eq)] + eff_alpha * (dg_gll_to_fv(ex_a, i, j, k, w_gll, Val(ND)) * inv_E)
+            u_arr[i, j, kc, iEy(Eq)] = om * u_arr[i, j, kc, iEy(Eq)] + eff_alpha * (dg_gll_to_fv(ey_a, i, j, k, w_gll, Val(ND)) * inv_E)
+            u_arr[i, j, kc, iEz(Eq)] = om * u_arr[i, j, kc, iEz(Eq)] + eff_alpha * (dg_gll_to_fv(ez_a, i, j, k, w_gll, Val(ND)) * inv_E)
+        end
+    end
+
+    # 2. Extract and blend per-species moments directly into matching fluid f
+    for f in 1:nf
+        sp_subset = [hsim.species_states[s] for s in eachindex(hsim.species_states) if state.species_to_fluid[s] == f]
+        isempty(sp_subset) && continue
+        extract_hermite_moments!(
+            state.mom_rho, state.mom_mx, state.mom_my, state.mom_mz,
+            state.mom_pxx, state.mom_pyy, state.mom_pzz,
+            state.mom_pxy, state.mom_pxz, state.mom_pyz,
+            sp_subset, hgrid;
+            pe_mf = nothing,
+        )
+        AMReX.each_fab(u_mf) do mfi, vbx, u_arr
+            cs_a = AMReX.iarray4(cs, mfi)
+            w_a = has_blend ? AMReX.array4(sdf_mf, mfi) : u_arr
+            rho_a = AMReX.array4(state.mom_rho, mfi)
+            mx_a = AMReX.array4(state.mom_mx, mfi)
+            my_a = AMReX.array4(state.mom_my, mfi)
+            mz_a = AMReX.array4(state.mom_mz, mfi)
+            pxx_a = AMReX.array4(state.mom_pxx, mfi)
+            pyy_a = AMReX.array4(state.mom_pyy, mfi)
+            pzz_a = AMReX.array4(state.mom_pzz, mfi)
+            pxy_a = AMReX.array4(state.mom_pxy, mfi)
+            pxz_a = AMReX.array4(state.mom_pxz, mfi)
+            pyz_a = AMReX.array4(state.mom_pyz, mfi)
+            bx_a = AMReX.array4(hsim.fields.Bx, mfi)
+            by_a = AMReX.array4(hsim.fields.By, mfi)
+            bz_a = AMReX.array4(hsim.fields.Bz, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                kc = is_f2d ? 0 : k
+                st_b = cs_a[i, j, kc, 1]
+                (Bit.is_true_leaf(st_b) && Bit.is_kinetic_active(st_b)) || continue
+                eff_alpha = has_blend ? alpha_f * w_a[i, j, kc, 1] : alpha_f
+                eff_alpha > 0.0 || continue
+                om = 1.0 - eff_alpha
+
+                rf = dg_gll_to_fv(rho_a, i, j, k, w_gll, Val(ND))
+                rf > 1.0e-20 || continue
+                mxf = dg_gll_to_fv(mx_a, i, j, k, w_gll, Val(ND))
+                myf = dg_gll_to_fv(my_a, i, j, k, w_gll, Val(ND))
+                mzf = dg_gll_to_fv(mz_a, i, j, k, w_gll, Val(ND))
+                # extract_hermite_moments! already returns thermal pressure P_ij (bulk momentum subtracted)
+                pxxf = max(0.0, dg_gll_to_fv(pxx_a, i, j, k, w_gll, Val(ND)))
+                pyyf = max(0.0, dg_gll_to_fv(pyy_a, i, j, k, w_gll, Val(ND)))
+                pzzf = max(0.0, dg_gll_to_fv(pzz_a, i, j, k, w_gll, Val(ND)))
+                pxyf = dg_gll_to_fv(pxy_a, i, j, k, w_gll, Val(ND))
+                pxzf = dg_gll_to_fv(pxz_a, i, j, k, w_gll, Val(ND))
+                pyzf = dg_gll_to_fv(pyz_a, i, j, k, w_gll, Val(ND))
+
+                u_arr[i, j, kc, iFluidRho(Eq, f)] = om * u_arr[i, j, kc, iFluidRho(Eq, f)] + eff_alpha * (rf * inv_rho)
+                u_arr[i, j, kc, iFluidMx(Eq, f)] = om * u_arr[i, j, kc, iFluidMx(Eq, f)] + eff_alpha * (mxf * inv_m)
+                u_arr[i, j, kc, iFluidMy(Eq, f)] = om * u_arr[i, j, kc, iFluidMy(Eq, f)] + eff_alpha * (myf * inv_m)
+                u_arr[i, j, kc, iFluidMz(Eq, f)] = om * u_arr[i, j, kc, iFluidMz(Eq, f)] + eff_alpha * (mzf * inv_m)
+                if Eq <: FiveMomentEq
+                    p_iso = max(pmin, ((pxxf + pyyf + pzzf) / 3.0) * inv_P)
+                    u_arr[i, j, kc, iFluidP(Eq, f)] = om * u_arr[i, j, kc, iFluidP(Eq, f)] + eff_alpha * p_iso
+                elseif Eq <: SixMomentEq
+                    p_iso = max(pmin, ((pxxf + pyyf + pzzf) / 3.0) * inv_P)
+                    bx_v = dg_gll_to_fv(bx_a, i, j, k, w_gll, Val(ND))
+                    by_v = dg_gll_to_fv(by_a, i, j, k, w_gll, Val(ND))
+                    bz_v = dg_gll_to_fv(bz_a, i, j, k, w_gll, Val(ND))
+                    b2 = bx_v * bx_v + by_v * by_v + bz_v * bz_v
+                    p_par = p_iso
+                    if b2 > 1.0e-24
+                        p_par = max(pmin, ((bx_v * bx_v * pxxf + by_v * by_v * pyyf + bz_v * bz_v * pzzf +
+                            2.0 * (bx_v * by_v * pxyf + bx_v * bz_v * pxzf + by_v * bz_v * pyzf)) / b2) * inv_P)
+                    end
+                    u_arr[i, j, kc, iFluidP(Eq, f)] = om * u_arr[i, j, kc, iFluidP(Eq, f)] + eff_alpha * p_iso
+                    u_arr[i, j, kc, iFluidPpar(Eq, f)] = om * u_arr[i, j, kc, iFluidPpar(Eq, f)] + eff_alpha * p_par
+                else
+                    u_arr[i, j, kc, iFluidPxx(Eq, f)] = om * u_arr[i, j, kc, iFluidPxx(Eq, f)] + eff_alpha * max(pmin, pxxf * inv_P)
+                    u_arr[i, j, kc, iFluidPyy(Eq, f)] = om * u_arr[i, j, kc, iFluidPyy(Eq, f)] + eff_alpha * max(pmin, pyyf * inv_P)
+                    u_arr[i, j, kc, iFluidPzz(Eq, f)] = om * u_arr[i, j, kc, iFluidPzz(Eq, f)] + eff_alpha * max(pmin, pzzf * inv_P)
+                    u_arr[i, j, kc, iFluidPxy(Eq, f)] = om * u_arr[i, j, kc, iFluidPxy(Eq, f)] + eff_alpha * (pxyf * inv_P)
+                    u_arr[i, j, kc, iFluidPxz(Eq, f)] = om * u_arr[i, j, kc, iFluidPxz(Eq, f)] + eff_alpha * (pxzf * inv_P)
+                    u_arr[i, j, kc, iFluidPyz(Eq, f)] = om * u_arr[i, j, kc, iFluidPyz(Eq, f)] + eff_alpha * (pyzf * inv_P)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function sync_kinetic_to_fluid!(
         sim::CoupledSimulation{<:FluidSolver{Eq}, <:HermiteSimulation{ND}};
         alpha::Real = sim.config.feedback_alpha,
-    ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
+    ) where {Eq <: _HermitePrimaryEq, ND}
     alpha_f = Float64(alpha)
     alpha_f <= 0.0 && return sim
 
@@ -1004,6 +1374,21 @@ function sync_kinetic_to_fluid!(
     w_gll = hsim.basis_f64.w
     phys = fluid.phys
     has_fb0 = has_b0(phys)
+
+    if Eq <: _HermiteMultiFluidEMEq
+        @timeit sim.timer "sync_kinetic_to_fluid!" begin
+            lev = hgrid.coupling_level
+            if lev in active_coupling_levels(fgrid, sim.config)
+                _sync_hermite_to_multifluid!(
+                    fluid, hsim, state, sim.sdf_weights, bridge, sim.region, lev, alpha_f,
+                    coupling_region_mask(sim),
+                )
+                average_down!(fluid)
+                fill_ghost_cells!(fluid, fluid.time)
+            end
+        end
+        return sim
+    end
 
     @timeit sim.timer "sync_kinetic_to_fluid!" begin
         _ensure_hermite_buffers!(state, hgrid)
@@ -1020,7 +1405,7 @@ function sync_kinetic_to_fluid!(
             return sim
         end
         L = lev + 1
-        cs = fgrid.cell_status[L]
+        cs = coupling_region_mask(sim)[L]
         u_mf = fluid.state_new[L]
         plo = AMReX.prob_lo(fgrid, lev)
         dx = AMReX.cell_size(fgrid, lev)
@@ -1230,7 +1615,7 @@ function regrid_secondary!(
     reallocate_fields!(hsim)
     empty!(state.uncovered_cache)
     mark_coupling_region!(
-        fluid.grid.cell_status, fluid.grid, sim.region;
+        coupling_region_mask(sim), fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, sim.config),
     )
     if has_b0(fluid.phys)
@@ -1277,12 +1662,13 @@ function _update_pic_dynamic_delta!(
     )
     _ = prune_deactivated
     fluid = sim.primary
+    cs_levels = coupling_region_mask(sim)
     if reseed_new_cells
-        _tag_new_cells_bit!(fluid.grid.cell_status, old_occ)
+        _tag_new_cells_bit!(cs_levels, old_occ)
         try
             sync_fluid_to_kinetic_state!(sim, 1.0; mode = :dyn_new)
         finally
-            _clear_new_cells_bit!(fluid.grid.cell_status)
+            _clear_new_cells_bit!(cs_levels)
         end
     end
     sync_fluid_to_kinetic_state!(sim, 1.0; mode = :buffer)

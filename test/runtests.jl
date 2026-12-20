@@ -1432,6 +1432,7 @@ end
 
             include("test_stage1_fixes.jl")
             include("test_stage2_core.jl")
+            include("test_stage3a_moment_hermite.jl")
         end
     finally
         GC.gc()
