@@ -1664,7 +1664,7 @@ function regrid_secondary!(
     empty!(sim.adapter_state.boundary_E_theta)
 
     levs = active_coupling_levels(fluid.grid, cfg)
-    mark_coupling_region!(fluid.grid.cell_status, pic.grid.cell_status, fluid.grid, sim.region; levels = levs)
+    mark_coupling_region!(coupling_region_mask(sim), pic.grid.cell_status, fluid.grid, sim.region; levels = levs)
     _mark_pic_node_region!(pic.grid, sim.region; levels = levs)
 
     if preserve && !isempty(old_cB)

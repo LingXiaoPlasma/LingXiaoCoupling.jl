@@ -1802,6 +1802,7 @@ function _regrid_hybrid_secondary!(
         snapshot::MhdTimeSnapshot,
         sdf_weights::Vector{AMReX.JlMultiFabAllocated},
         time::Float64,
+        cs_levels::AbstractVector{<:AMReX.JliMultiFab} = fluid.grid.cell_status,
     )
     preserve = cfg.preserve_kinetic_on_regrid
     old_cB = preserve ? _snapshot_cell_mfs(pic.center_B) : AMReX.JlMultiFabAllocated[]
@@ -1819,7 +1820,7 @@ function _regrid_hybrid_secondary!(
     end
 
     mark_coupling_region!(
-        fluid.grid.cell_status, pic.grid.cell_status, fluid.grid, region;
+        cs_levels, pic.grid.cell_status, fluid.grid, region;
         levels = active_coupling_levels(fluid.grid, cfg),
     )
     empty!(sdf_weights)
@@ -1856,6 +1857,7 @@ function regrid_secondary!(
     _regrid_hybrid_secondary!(
         sim.primary, sim.secondary, sim.region, sim.config, sim.unit_bridge,
         sim.adapter_state, sim.snapshot, sim.sdf_weights, Float64(time),
+        coupling_region_mask(sim),
     )
     return sim
 end

@@ -12,7 +12,7 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractCoupledSimulation, AbstractGeoSha
     AbstractPlasmaUnits, AbstractRegionDetector, AbstractUnitSystem, Bit, BoxShape,
     DynamicRegionShape, LingXiaoBase, MhdUnits, NormalizedUnits,
     PhysicalUnits, amr_core, grid, mark_region_bits!, ndim_spatial, rebuild_status_masks!,
-    set_boxes!, signed_distance, simulation_time, sync_region_bits!
+    set_boxes!, signed_distance, simulation_step, simulation_time, sync_region_bits!
 import LingXiaoBase: couple!, primary_solver, regrid_coupled!, secondary_solver, step!
 using LingXiaoFluid: LingXiaoFluid, AbstractEquation, AbstractSingleFluidMhd, BCConfig, BC_FIXED, BC_FLOAT,
     BC_INFLOW, BC_PERIODIC, BC_REFLECT, BC_VARY, FiveMomentEq, FiveMomentPhysics, FluidGrid,
@@ -54,6 +54,7 @@ include("mhd_pic.jl")
 include("mhd_fullpic.jl")
 include("fluid_fluid.jl")
 include("kinetic_kinetic.jl")
+include("multi_region.jl")
 include("space_weather.jl")
 include("dynamic_region.jl")
 include("io.jl")
@@ -88,7 +89,8 @@ export fv_to_dg_gll!, dg_gll_to_fv
 export CoupledMhdPicSimulation, MhdFullPicAdapterState, CoupledMhdImplicitPicSimulation,
     CoupledMhdExplicitPicSimulation, CoupledMhdBoltzXSimulation, CoupledMhdHermiteSimulation,
     FluidFluidAdapterState, CoupledFluidSimulation,
-    HybridTimeSnapshot, HybridFullPicAdapterState
+    HybridTimeSnapshot, HybridFullPicAdapterState,
+    CouplingEdge, MultiRegionCoupledSimulation
 export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
 export sync_fluid_to_pic!, sync_pic_to_fluid!
 export CoupledIonosphereManager, attach_coupled_ionosphere!, extract_coupled_fac!,

@@ -327,6 +327,65 @@ try
             end
             @test ok_d
         end
+
+        @testset "MPI MultiRegionCoupledSimulation step! & regrid_coupled!" begin
+            ref_mr = AbstractGeoShape[BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0))]
+            gcfg_mr = GridConfig(
+                n_cells = (16, 8, 1),
+                prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0),
+                is_periodic = (true, true, true),
+                max_level = 1, max_grid_size = 8, blocking_factor = 4, n_ghost = 2,
+            )
+            fg_mr0 = FluidGrid(gcfg_mr; refine_shapes = ref_mr)
+            fg_mr1 = FluidGrid(fg_mr0.amr, gcfg_mr; refine_shapes = ref_mr)
+            fg_mr2 = FluidGrid(fg_mr0.amr, gcfg_mr; refine_shapes = ref_mr)
+            scfg_mr = SolverConfig(n_order = 2, flux = FLUX_RUSANOV, limiter = LIMITER_MINMOD, n_stage = 2, cfl = 0.4, use_threading = false)
+            bc_mr = BCConfig(
+                xlo = BC_PERIODIC, xhi = BC_PERIODIC,
+                ylo = BC_PERIODIC, yhi = BC_PERIODIC,
+                zlo = BC_PERIODIC, zhi = BC_PERIODIC,
+            )
+            fl_mr0 = FluidSolver(fg_mr0, MhdPhysics(MhdEq; gamma = 5.0 / 3.0); solver_cfg = scfg_mr, bc_cfg = bc_mr)
+            fl_mr1 = FluidSolver(fg_mr1, MhdPhysics(MhdEq; gamma = 5.0 / 3.0); solver_cfg = scfg_mr, bc_cfg = bc_mr)
+            fl_mr2 = FluidSolver(fg_mr2, MhdPhysics(MhdEq; gamma = 5.0 / 3.0); solver_cfg = scfg_mr, bc_cfg = bc_mr)
+            init_state!(fl_mr0, (x, y, z) -> (1.0 + 0.05 * sin(π * x), 0.0, 0.0, 0.0, 0.2, 0.1, 0.9, 0.5); is_primitive = true)
+
+            e_mr1 = CoupledFluidSimulation(
+                fl_mr0, fl_mr1;
+                pic_shapes = (BoxShape((0.125, 0.125, -1.0), (0.625, 0.875, 2.0)),),
+                buffer_width = 0.125,
+                config = CouplingConfig(feedback_alpha = 0.5, coupling_levels = :all),
+            )
+            e_mr2 = CoupledFluidSimulation(
+                fl_mr0, fl_mr2;
+                pic_shapes = (BoxShape((1.375, 0.125, -1.0), (1.875, 0.875, 2.0)),),
+                buffer_width = 0.125,
+                config = CouplingConfig(feedback_alpha = 0.5, coupling_levels = :all),
+            )
+            msim_mpi = MultiRegionCoupledSimulation(
+                fl_mr0,
+                (
+                    CouplingEdge(e_mr1; name = :left_mhd, priority = 1),
+                    CouplingEdge(e_mr2; name = :right_mhd, priority = 2),
+                );
+                config = CouplingConfig(time_interp_mhd = false),
+            )
+            @test !msim_mpi.has_overlap
+            @test step!(msim_mpi, 0.001) == 0.001
+            regrid_coupled!(msim_mpi, msim_mpi.time)
+            @test step!(msim_mpi, 0.001) == 0.001
+            @test msim_mpi.step == 2
+            @test AMReX.n_levels(msim_mpi.primary.grid) == AMReX.n_levels(msim_mpi.edges[1].sim.secondary.grid)
+            @test AMReX.n_levels(msim_mpi.primary.grid) == AMReX.n_levels(msim_mpi.edges[2].sim.secondary.grid)
+            ok_mr_mpi = true
+            AMReX.each_fab(msim_mpi.primary.state_new[1]) do _, vbx, arr
+                rx, ry, rz = AMReX.bounds(vbx)
+                for k in rz, j in ry, i in rx, c in 1:8
+                    isfinite(arr[i, j, k, c]) || (ok_mr_mpi = false)
+                end
+            end
+            @test ok_mr_mpi
+        end
     end
 finally
     GC.gc()

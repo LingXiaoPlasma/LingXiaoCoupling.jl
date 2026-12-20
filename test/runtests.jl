@@ -7,16 +7,18 @@ using LingXiaoBase: AbstractGeoShape, AbstractRegionDetector, Bit, BoxShape, Dyn
     gll_basis, grid, simulation_step, simulation_time, units
 using LingXiaoBoltzX: LingXiaoBoltzX, Simulation as BoltzXSimulation
 using LingXiaoCoupling
-using LingXiaoFluid: AmrConfig, BCConfig, BC_FLOAT, BC_INFLOW, BC_PERIODIC, FLUX_LINDE, FLUX_RUSANOV,
+using LingXiaoFluid: LingXiaoFluid, AmrConfig, BCConfig, BC_FLOAT, BC_INFLOW, BC_PERIODIC, FLUX_LINDE, FLUX_RUSANOV,
     FiveMomentEq, FiveMomentPhysics, FluidExosphereSource, FluidGrid, FluidSolver, GridConfig,
-    LIMITER_MC3, LIMITER_MINMOD, MhdAnisoPEq, MhdEq, MhdHypEq, MhdPeEq, MhdPhysics, MultiIon2Eq,
-    MultiIonPhysics, SolverConfig, TenMomentEq, TenMomentPhysics, fill_ghost_cells!, iBx, iBy, iBz,
-    iP, iPe, iPpar, iRho, init_state!, n_levels, register_refine_shape!
-using LingXiaoHermite: HermiteSimulation, HermiteSpecies, extract_hermite_moments!,
+    LIMITER_MC, LIMITER_MC3, LIMITER_MINMOD, MhdAnisoPEq, MhdEq, MhdHypEq, MhdPeEq, MhdPhysics, MultiIon2Eq,
+    MultiIonEq, MultiIonPhysics, SixMomentEq, SixMomentPhysics, SolverConfig, TenMomentEq, TenMomentPhysics,
+    fill_ghost_cells!, iBx, iBy, iBz, iEx, iEy, iEz,
+    iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar, iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy, iFluidPyz, iFluidPzz, iFluidRho,
+    iP, iPe, iPpar, iRho, init_state!, n_levels, nvar, register_refine_shape!
+using LingXiaoHermite: LingXiaoHermite, HermiteSimulation, HermiteSpecies, extract_hermite_moments!,
     init_maxwellian!
 using LingXiaoPIC: BODY_IONOSPHERE, ExplicitPICSimulation, ExplicitSolverConfig, FieldBCConfig,
     HybridSimulation, HybridSolverConfig, ImplicitPICSimulation, ImplicitSolverConfig, LingXiaoPIC,
-    PICGrid, ReactionSet, SourceParticles, SpeciesConfig, apply_node_E_bc!,
+    PICGrid, ParticleBCConfig, ReactionSet, SourceParticles, SpeciesConfig, apply_node_E_bc!,
     init_particles_maxwellian!, GridConfig as PICGridConfig
 using LingXiaoTest: run_hygiene_checks, verify_api_coverage
 using Random: Random
@@ -1435,6 +1437,7 @@ end
             include("test_stage3a_moment_hermite.jl")
             include("test_stage3b_fluid_fluid.jl")
             include("test_stage3c_kinetic_kinetic.jl")
+            include("test_stage3d_multi_region.jl")
         end
     finally
         GC.gc()
