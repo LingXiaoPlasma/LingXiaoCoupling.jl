@@ -3,9 +3,9 @@ module LingXiaoCouplingHermiteKAExt
 using KernelAbstractions: KernelAbstractions, @index, @kernel, @localmem, @synchronize
 using AMReX: AMReX
 using LingXiaoBase: Bit
-using LingXiaoFluid: LingXiaoFluid, AbstractSingleFluidMhd, FluidSolver, MultiIonEq, cell_center,
+using LingXiaoFluid: LingXiaoFluid, AbstractSingleFluidMhd, FluidSolver, MhdMultiSpeciesEq, MultiIonEq, cell_center,
     eval_b0, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidRho,
-    iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, use_aniso, use_pe
+    iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nspecies, use_aniso, use_pe
 using LingXiaoHermite: HermiteGrid, HermiteSimulation
 using LingXiaoCoupling: LingXiaoCoupling, AbstractCoupledSimulation, CouplingConfig,
     CouplingRegion, MhdTimeSnapshot, UnitBridge, _mhd_bulk_state, _mhd_pe_value,
@@ -753,7 +753,8 @@ end
         kg = is_f2d ? 0 : (rz_lo + kz - 1)
         @inbounds st = cs_entries[fab_idx].arr[ig, jg, kg, 1]
         do_cell = pred_kind == 0 ? true :
-                  pred_kind == 1 ? !Bit.is_kinetic_active(st) : Bit.is_kinetic_active(st)
+                  pred_kind == 1 ? !Bit.is_kinetic_active(st) :
+                  pred_kind == 3 ? Bit.is_dyn_new_cell(st) : Bit.is_kinetic_active(st)
         if do_cell
             @inbounds u1_a = u1_entries[fab_idx].arr
             @inbounds u0_a = u0_entries[fab_idx].arr
@@ -792,8 +793,8 @@ function _gpu_sync_fluid_to_hermite_state!(
     te_ti = sim.config.Te_Ti_ratio
     wpe_wce = hsim.wpe_wce
     mu = _infer_hermite_mass_ratio(hsim)
-    pred_kind = mode === :init ? 0 : (mode === :buffer ? 1 : (mode === :active ? 2 : throw(ArgumentError("Unknown state sync mode $(repr(mode))."))))
-    Eq = typeof(fluid.phys).parameters[1]
+    pred_kind = mode === :init ? 0 : (mode === :buffer ? 1 : (mode === :dyn_new ? 3 : ((mode === :active || mode === :newly_active) ? 2 : throw(ArgumentError("Unknown state sync mode $(repr(mode)).")))))
+    Eq = LC._fluid_eq_type(fluid)
 
     d_u1 = _get_desc(src_u1)
     d_u1.n_fabs == 0 && return nothing
@@ -929,6 +930,7 @@ function _gpu_fill_hermite_uncovered_traces!(
         t_frac::Float64,
         wpe_wce::Float64,
         mu::Float64,
+        cache::Union{Nothing, Dict{UInt64, Any}} = nothing,
     )::Nothing where {HS, Eq, ND}
     isempty(sp_state.uncovered_faces) && return nothing
     lev = hgrid.coupling_level
@@ -956,28 +958,41 @@ function _gpu_fill_hermite_uncovered_traces!(
     gid_map = _gid_to_fab_map(src_u1)
     backend = KA.get_backend(d_u1.entries)
 
-    groups = Dict{Tuple{Int, Int, Bool}, Tuple{Vector{Int32}, Vector{Int32}}}()
-    for uf in sp_state.uncovered_faces
-        key = (uf.patch_idx, uf.axis, uf.is_hi)
-        t1v, t2v = get!(groups, key) do
-            (Int32[], Int32[])
+    cache_key = objectid(sp_state)
+    cached_groups = cache !== nothing ? get(cache, cache_key, nothing) : nothing
+    dev_groups = if cached_groups !== nothing
+        cached_groups
+    else
+        groups = Dict{Tuple{Int, Int, Bool}, Tuple{Vector{Int32}, Vector{Int32}}}()
+        for uf in sp_state.uncovered_faces
+            key = (uf.patch_idx, uf.axis, uf.is_hi)
+            t1v, t2v = get!(groups, key) do
+                (Int32[], Int32[])
+            end
+            push!(t1v, Int32(uf.t1))
+            push!(t2v, Int32(uf.t2))
         end
-        push!(t1v, Int32(uf.t1))
-        push!(t2v, Int32(uf.t2))
-    end
-
-    _with_ext_stream() do
+        built = Vector{Tuple{Int, Int, Bool, Any, Any, Int}}()
+        sizehint!(built, length(groups))
         for ((p_idx, ax_id, is_hi), (t1_h, t2_h)) in groups
-            patch = sp_state.patches[p_idx]
-            fab_idx = gid_map[patch.grid_idx]
-            nbr = ax_id == 1 ? (is_hi ? patch.x_hi_nbr : patch.x_lo_nbr) :
-                  (ax_id == 2 ? (is_hi ? patch.y_hi_nbr : patch.y_lo_nbr) :
-                                (is_hi ? patch.z_hi_nbr : patch.z_lo_nbr))
             n_items = length(t1_h)
             t1_dev = KA.allocate(backend, Int32, n_items)
             t2_dev = KA.allocate(backend, Int32, n_items)
             copyto!(t1_dev, t1_h)
             copyto!(t2_dev, t2_h)
+            push!(built, (p_idx, ax_id, is_hi, t1_dev, t2_dev, n_items))
+        end
+        cache !== nothing && (cache[cache_key] = built)
+        built
+    end
+
+    _with_ext_stream() do
+        for (p_idx, ax_id, is_hi, t1_dev, t2_dev, n_items) in dev_groups
+            patch = sp_state.patches[p_idx]
+            fab_idx = gid_map[patch.grid_idx]
+            nbr = ax_id == 1 ? (is_hi ? patch.x_hi_nbr : patch.x_lo_nbr) :
+                  (ax_id == 2 ? (is_hi ? patch.y_hi_nbr : patch.y_lo_nbr) :
+                                (is_hi ? patch.z_hi_nbr : patch.z_lo_nbr))
             FT = eltype(patch.C)
             _fill_uncovered_group_kernel!(backend, 128)(
                 nbr, t1_dev, t2_dev, d_u1.entries, d_u0.entries, fab_idx,
@@ -1178,7 +1193,25 @@ end
     om = one(T) - eff_alpha
     pmin = T(1.0e-12)
     @inbounds begin
-        u_arr[i, j, k, iRho(Eq)] = om * T(u_arr[i, j, k, iRho(Eq)]) + eff_alpha * rho
+        rho_old = T(u_arr[i, j, k, iRho(Eq)])
+        rho_new = om * rho_old + eff_alpha * rho
+        u_arr[i, j, k, iRho(Eq)] = rho_new
+        if Eq <: MhdMultiSpeciesEq
+            ns = nspecies(Eq)
+            sp0 = iSp0(Eq)
+            rmin = T(1.0e-30)
+            if rho_old > rmin
+                fac = rho_new / rho_old
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = max(zero(T), T(u_arr[i, j, k, sp0 + s]) * fac)
+                end
+            else
+                share = max(zero(T), rho_new) * inv(T(ns))
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = share
+                end
+            end
+        end
         u_arr[i, j, k, iRhoUx(Eq)] = om * T(u_arr[i, j, k, iRhoUx(Eq)]) + eff_alpha * mx
         u_arr[i, j, k, iRhoUy(Eq)] = om * T(u_arr[i, j, k, iRhoUy(Eq)]) + eff_alpha * my
         u_arr[i, j, k, iRhoUz(Eq)] = om * T(u_arr[i, j, k, iRhoUz(Eq)]) + eff_alpha * mz

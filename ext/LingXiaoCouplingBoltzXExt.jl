@@ -8,19 +8,22 @@ using LingXiaoBoltzX: LingXiaoBoltzX, DGGrid, DGHybridFields, Simulation as Bolt
     compute_vlasov_dt, copy_vlasov_overlap!, fill_field_ghosts!, prolongate_dg_fields!,
     prolongate_vlasov_from_coarse!, set_cells_maxwellian!
 import LingXiaoCoupling: CoupledMhdBoltzXSimulation, CoupledSimulation, CouplingConfig,
-    CouplingRegion, MhdTimeSnapshot, UnitBridge, _ensure_sdf_weights!,
+    CouplingRegion, MhdTimeSnapshot, UnitBridge, _clear_new_cells_bit!,
+    _ensure_sdf_weights!,
     _gpu_fill_boltzx_B_from_fluid_lev!, _gpu_fill_boltzx_moments_from_fluid_lev!,
     _gpu_fill_boltzx_seed_arrays!, _gpu_fill_boltzx_species_seed_arrays!,
     _gpu_pin_boltzx_E_from_fluid_lev!, _gpu_sync_boltzx_to_fluid_lev!,
-    _load_secondary_checkpoint!, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value,
-    _prepare_regrid_secondary_snapshot!, _save_secondary_checkpoint!, active_coupling_levels, advance_kinetic_substep!,
+    _is_gpu_grid, _load_secondary_checkpoint!, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value,
+    _prepare_regrid_secondary_snapshot!, _save_secondary_checkpoint!, _tag_new_cells_bit!,
+    _update_pic_dynamic_delta!,
+    active_coupling_levels, advance_kinetic_substep!,
     build_unit_bridge, compute_kinetic_dt, dg_gll_to_fv, invalidate_snapshot!,
     mark_coupling_region!, regrid_coupled!, regrid_secondary!,
     sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, sync_kinetic_to_fluid!,
     validate_coupling_config, verify_shared_grid
-using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MultiIonEq, average_down!,
+using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MhdMultiSpeciesEq, MultiIonEq, average_down!,
     eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz,
-    iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, nfluid,
+    iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nfluid, nspecies,
     regrid!, use_aniso, use_pe
 using TimerOutputs: TimerOutput, @timeit
 
@@ -138,6 +141,123 @@ end
     return nothing
 end
 
+function _fill_boltzx_b0_mfs!(
+        b0x_mf, b0y_mf, b0z_mf, phys,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        xi::AbstractVector{Float64}, P::Int, s_B::Float64, ::Val{ND},
+    ) where {ND}
+    AMReX.each_fab(b0x_mf) do mfi, vbx, bx_a
+        by_a = AMReX.array4(b0y_mf, mfi)
+        bz_a = AMReX.array4(b0z_mf, mfi)
+        rx, ry, rz = AMReX.bounds(vbx)
+        @inbounds for k in rz, j in ry, i in rx
+            x0 = plo[1] + i * dx[1]
+            y0 = plo[2] + j * dx[2]
+            z0 = plo[3] + k * dx[3]
+            if ND == 1
+                for ax in 1:P
+                    xp = x0 + 0.5 * (xi[ax] + 1.0) * dx[1]
+                    b0x, b0y, b0z = eval_b0(phys, xp, 0.0, 0.0)
+                    bx_a[i, j, k, ax] = b0x * s_B
+                    by_a[i, j, k, ax] = b0y * s_B
+                    bz_a[i, j, k, ax] = b0z * s_B
+                end
+            elseif ND == 2
+                s = 0
+                for ay in 1:P
+                    yp = y0 + 0.5 * (xi[ay] + 1.0) * dx[2]
+                    for ax in 1:P
+                        s += 1
+                        xp = x0 + 0.5 * (xi[ax] + 1.0) * dx[1]
+                        b0x, b0y, b0z = eval_b0(phys, xp, yp, 0.0)
+                        bx_a[i, j, k, s] = b0x * s_B
+                        by_a[i, j, k, s] = b0y * s_B
+                        bz_a[i, j, k, s] = b0z * s_B
+                    end
+                end
+            else
+                s = 0
+                for az in 1:P
+                    zp = z0 + 0.5 * (xi[az] + 1.0) * dx[3]
+                    for ay in 1:P
+                        yp = y0 + 0.5 * (xi[ay] + 1.0) * dx[2]
+                        for ax in 1:P
+                            s += 1
+                            xp = x0 + 0.5 * (xi[ax] + 1.0) * dx[1]
+                            b0x, b0y, b0z = eval_b0(phys, xp, yp, zp)
+                            bx_a[i, j, k, s] = b0x * s_B
+                            by_a[i, j, k, s] = b0y * s_B
+                            bz_a[i, j, k, s] = b0z * s_B
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function _populate_boltzx_b0_from_fluid!(
+        vlasov::BoltzXSimulation{ND},
+        fluid::FluidSolver,
+        bridge::UnitBridge,
+    ) where {ND}
+    has_b0(fluid.phys) || return nothing
+    vgrid = vlasov.grid
+    fgrid = fluid.grid
+    phys = fluid.phys
+    s_B = bridge.s_B
+    P = vgrid.P
+    xi = vlasov.basis_f64.ξ
+    nlev = n_levels(vgrid)
+    vlasov.fields.has_B0 = true
+    for lev in 0:(nlev - 1)
+        L = lev + 1
+        plo = AMReX.prob_lo(fgrid, lev)
+        dx = AMReX.cell_size(fgrid, lev)
+        b0x_mf = vlasov.fields.B0x[L]
+        b0y_mf = vlasov.fields.B0y[L]
+        b0z_mf = vlasov.fields.B0z[L]
+        if _is_gpu_grid(fgrid)
+            hb0x = AMReX.copy_mf_to_host!(AMReX.pinned_multifab(b0x_mf), b0x_mf; nghost = 0, sync = true)
+            hb0y = AMReX.copy_mf_to_host!(AMReX.pinned_multifab(b0y_mf), b0y_mf; nghost = 0, sync = true)
+            hb0z = AMReX.copy_mf_to_host!(AMReX.pinned_multifab(b0z_mf), b0z_mf; nghost = 0, sync = true)
+            _fill_boltzx_b0_mfs!(hb0x, hb0y, hb0z, phys, plo, dx, xi, P, s_B, Val(ND))
+            AMReX.copy_mf_from_host!(b0x_mf, hb0x; nghost = 0)
+            AMReX.copy_mf_from_host!(b0y_mf, hb0y; nghost = 0)
+            AMReX.copy_mf_from_host!(b0z_mf, hb0z; nghost = 0)
+        else
+            _fill_boltzx_b0_mfs!(b0x_mf, b0y_mf, b0z_mf, phys, plo, dx, xi, P, s_B, Val(ND))
+        end
+        geom = AMReX.geometry(vgrid, lev)
+        AMReX.fill_boundary!(b0x_mf, geom)
+        AMReX.fill_boundary!(b0y_mf, geom)
+        AMReX.fill_boundary!(b0z_mf, geom)
+    end
+    return nothing
+end
+
+function _update_pic_dynamic_delta!(
+        sim::CoupledSimulation{<:FluidSolver, <:BoltzXSimulation},
+        old_occ::Vector{AMReX.JliMultiFabAllocated};
+        reseed_new_cells::Bool,
+        prune_deactivated::Bool,
+    )
+    _ = prune_deactivated
+    fluid = sim.primary
+    if reseed_new_cells
+        _tag_new_cells_bit!(fluid.grid.cell_status, old_occ)
+        try
+            sync_fluid_to_kinetic_state!(sim, 1.0; mode = :dyn_new)
+        finally
+            _clear_new_cells_bit!(fluid.grid.cell_status)
+        end
+    end
+    sync_fluid_to_kinetic_state!(sim, 1.0; mode = :buffer)
+    sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = false)
+    return nothing
+end
+
 """
     CoupledSimulation(
         fluid::FluidSolver,
@@ -189,6 +309,9 @@ function CoupledSimulation(
         levels = active_coupling_levels(fluid.grid, config),
     )
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
+    if has_b0(fluid.phys)
+        _populate_boltzx_b0_from_fluid!(vlasov, fluid, bridge)
+    end
     if init_fields
         sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = true)
     end
@@ -902,6 +1025,8 @@ function sync_fluid_to_kinetic_state!(
         st -> !Bit.is_kinetic_active(st) && Bit.is_kinetic_buffer(st)
     elseif mode === :newly_active
         st -> Bit.is_kinetic_active(st)
+    elseif mode === :dyn_new
+        st -> Bit.is_dyn_new_cell(st)
     else
         throw(ArgumentError("Unknown state sync mode $(repr(mode))."))
     end
@@ -1001,7 +1126,24 @@ function _write_boltzx_fluid_cell!(
     ) where {Eq <: AbstractSingleFluidMhd}
     om = 1.0 - eff_alpha
     @inbounds begin
-        u_arr[i, j, k, iRho(Eq)] = om * u_arr[i, j, k, iRho(Eq)] + eff_alpha * rho
+        rho_old = u_arr[i, j, k, iRho(Eq)]
+        rho_new = om * rho_old + eff_alpha * rho
+        u_arr[i, j, k, iRho(Eq)] = rho_new
+        if Eq <: MhdMultiSpeciesEq
+            ns = nspecies(Eq)
+            sp0 = iSp0(Eq)
+            if rho_old > 1.0e-30
+                fac = rho_new / rho_old
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = max(0.0, u_arr[i, j, k, sp0 + s] * fac)
+                end
+            else
+                share = max(0.0, rho_new) / ns
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = share
+                end
+            end
+        end
         u_arr[i, j, k, iRhoUx(Eq)] = om * u_arr[i, j, k, iRhoUx(Eq)] + eff_alpha * mx
         u_arr[i, j, k, iRhoUy(Eq)] = om * u_arr[i, j, k, iRhoUy(Eq)] + eff_alpha * my
         u_arr[i, j, k, iRhoUz(Eq)] = om * u_arr[i, j, k, iRhoUz(Eq)] + eff_alpha * mz
@@ -1311,6 +1453,9 @@ function regrid_secondary!(
     empty!(state.old_fields)
     empty!(state.old_phases)
 
+    if has_b0(fluid.phys)
+        _populate_boltzx_b0_from_fluid!(vlasov, fluid, sim.unit_bridge)
+    end
     sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = !preserve)
     return sim
 end

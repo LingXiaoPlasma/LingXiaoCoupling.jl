@@ -114,7 +114,7 @@ function extract_coupled_fac!(
     has_b_fl = has_b0(phys)
 
     typeof(phys) <: LingXiaoFluid.AbstractPhysics || throw(ArgumentError("Invalid fluid physics"))
-    eqT = typeof(phys).parameters[1]
+    eqT = LingXiaoCoupling._fluid_eq_type(fluid)
     ibx, iby, ibz = iBx(eqT), iBy(eqT), iBz(eqT)
 
     nt = mgr.solver.n_theta

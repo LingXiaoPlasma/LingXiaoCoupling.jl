@@ -2,7 +2,7 @@
 # Dynamic Kinetic Regions, Detectors, & Kinetic-Weighted Load Balancing
 # ==============================================================================
 
-const _DYN_NEW_CELL_BIT = Int32(30)
+const _DYN_NEW_CELL_BIT = Bit.iDynNewCell_
 
 # ------------------------------------------------------------------------------
 # Physics Detectors (<: AbstractRegionDetector)
@@ -20,8 +20,14 @@ struct CurrentDensityDetector <: AbstractRegionDetector
     threshold::Float64
     b_floor::Float64
     relative::Bool
-    level::Union{Nothing, Int}
+    level_idx::Int
 end
+
+Base.@constprop :aggressive @inline function Base.getproperty(d::CurrentDensityDetector, sym::Symbol)
+    sym === :level && return (getfield(d, :level_idx) < 0 ? nothing : getfield(d, :level_idx))
+    return getfield(d, sym)
+end
+Base.propertynames(::CurrentDensityDetector) = (:threshold, :b_floor, :relative, :level)
 
 function CurrentDensityDetector(;
         threshold::Real,
@@ -33,7 +39,7 @@ function CurrentDensityDetector(;
     bf = Float64(b_floor)
     th >= 0.0 || throw(ArgumentError("CurrentDensityDetector: threshold must be >= 0, got $th"))
     bf >= 0.0 || throw(ArgumentError("CurrentDensityDetector: b_floor must be >= 0, got $bf"))
-    lev = level === nothing ? nothing : Int(level)
+    lev = level === nothing ? -1 : Int(level)
     return CurrentDensityDetector(th, bf, relative, lev)
 end
 
@@ -48,8 +54,14 @@ Values range from `0` in uniform fields to `2` across a 180-degree current sheet
 struct MagneticShearDetector <: AbstractRegionDetector
     threshold::Float64
     b_floor::Float64
-    level::Union{Nothing, Int}
+    level_idx::Int
 end
+
+Base.@constprop :aggressive @inline function Base.getproperty(d::MagneticShearDetector, sym::Symbol)
+    sym === :level && return (getfield(d, :level_idx) < 0 ? nothing : getfield(d, :level_idx))
+    return getfield(d, sym)
+end
+Base.propertynames(::MagneticShearDetector) = (:threshold, :b_floor, :level)
 
 function MagneticShearDetector(;
         threshold::Real,
@@ -60,7 +72,7 @@ function MagneticShearDetector(;
     bf = Float64(b_floor)
     th >= 0.0 || throw(ArgumentError("MagneticShearDetector: threshold must be >= 0, got $th"))
     bf >= 0.0 || throw(ArgumentError("MagneticShearDetector: b_floor must be >= 0, got $bf"))
-    lev = level === nothing ? nothing : Int(level)
+    lev = level === nothing ? -1 : Int(level)
     return MagneticShearDetector(th, bf, lev)
 end
 
@@ -75,8 +87,14 @@ struct PressureGradientDetector <: AbstractRegionDetector
     threshold::Float64
     p_floor::Float64
     relative::Bool
-    level::Union{Nothing, Int}
+    level_idx::Int
 end
+
+Base.@constprop :aggressive @inline function Base.getproperty(d::PressureGradientDetector, sym::Symbol)
+    sym === :level && return (getfield(d, :level_idx) < 0 ? nothing : getfield(d, :level_idx))
+    return getfield(d, sym)
+end
+Base.propertynames(::PressureGradientDetector) = (:threshold, :p_floor, :relative, :level)
 
 function PressureGradientDetector(;
         threshold::Real,
@@ -88,7 +106,7 @@ function PressureGradientDetector(;
     pf = Float64(p_floor)
     th >= 0.0 || throw(ArgumentError("PressureGradientDetector: threshold must be >= 0, got $th"))
     pf >= 0.0 || throw(ArgumentError("PressureGradientDetector: p_floor must be >= 0, got $pf"))
-    lev = level === nothing ? nothing : Int(level)
+    lev = level === nothing ? -1 : Int(level)
     return PressureGradientDetector(th, pf, relative, lev)
 end
 
@@ -98,21 +116,29 @@ end
 Combine multiple [`AbstractRegionDetector`](@ref) instances using logical `:any` (union) or
 `:all` (intersection).
 """
-struct CompositeDetector <: AbstractRegionDetector
-    detectors::Vector{AbstractRegionDetector}
-    mode::Symbol
+struct CompositeDetector{T <: Tuple{Vararg{AbstractRegionDetector}}} <: AbstractRegionDetector
+    detectors::T
+    is_all::Bool
 end
+
+Base.@constprop :aggressive @inline function Base.getproperty(d::CompositeDetector, sym::Symbol)
+    sym === :mode && return (getfield(d, :is_all) ? :all : :any)
+    return getfield(d, sym)
+end
+
+Base.propertynames(::CompositeDetector) = (:detectors, :is_all, :mode)
 
 function CompositeDetector(detectors::AbstractVector{<:AbstractRegionDetector}; mode::Symbol = :any)
     isempty(detectors) && throw(ArgumentError("CompositeDetector requires at least one detector."))
     mode in (:any, :all) || throw(ArgumentError("CompositeDetector: mode must be :any or :all, got $(repr(mode))"))
-    return CompositeDetector(AbstractRegionDetector[d for d in detectors], mode)
+    tup = Tuple(detectors)
+    return CompositeDetector{typeof(tup)}(tup, mode === :all)
 end
 
 function CompositeDetector(detectors::Tuple{Vararg{AbstractRegionDetector}}; mode::Symbol = :any)
     isempty(detectors) && throw(ArgumentError("CompositeDetector requires at least one detector."))
     mode in (:any, :all) || throw(ArgumentError("CompositeDetector: mode must be :any or :all, got $(repr(mode))"))
-    return CompositeDetector(AbstractRegionDetector[d for d in detectors], mode)
+    return CompositeDetector{typeof(detectors)}(detectors, mode === :all)
 end
 
 """
@@ -200,6 +226,14 @@ end
 
     jmag = sqrt((dbz_dy - dby_dz)^2 + (dbx_dz - dbz_dx)^2 + (dby_dx - dbx_dy)^2)
     if d.relative
+        if has_b0(fluid.phys)
+            plo = AMReX.prob_lo(fluid.grid, lev)
+            xc, yc, zc = cell_center(plo, dx, i, j, k)
+            b0x, b0y, b0z = eval_b0(fluid.phys, xc, yc, zc)
+            bx += Float64(b0x)
+            by += Float64(b0y)
+            bz += Float64(b0z)
+        end
         bmag = sqrt(bx * bx + by * by + bz * bz)
         return (jmag / (bmag + d.b_floor)) >= d.threshold
     end
@@ -224,6 +258,33 @@ end
     return 1.0 - (bxm * bxp + bym * byp + bzm * bzp) / denom
 end
 
+@inline function _pair_shear_b0(
+        u_arr, phys, plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        im::Int, jm::Int, km::Int, ip::Int, jp::Int, kp::Int,
+        ibx::Int, iby::Int, ibz::Int, bfloor2::Float64,
+    )::Float64
+    @inbounds begin
+        bxm = Float64(u_arr[im, jm, km, ibx])
+        bym = Float64(u_arr[im, jm, km, iby])
+        bzm = Float64(u_arr[im, jm, km, ibz])
+        bxp = Float64(u_arr[ip, jp, kp, ibx])
+        byp = Float64(u_arr[ip, jp, kp, iby])
+        bzp = Float64(u_arr[ip, jp, kp, ibz])
+    end
+    if has_b0(phys)
+        xm, ym, zm = cell_center(plo, dx, im, jm, km)
+        b0xm, b0ym, b0zm = eval_b0(phys, xm, ym, zm)
+        bxm += Float64(b0xm); bym += Float64(b0ym); bzm += Float64(b0zm)
+        xp, yp, zp = cell_center(plo, dx, ip, jp, kp)
+        b0xp, b0yp, b0zp = eval_b0(phys, xp, yp, zp)
+        bxp += Float64(b0xp); byp += Float64(b0yp); bzp += Float64(b0zp)
+    end
+    mm = sqrt(bxm * bxm + bym * bym + bzm * bzm)
+    mp = sqrt(bxp * bxp + byp * byp + bzp * bzp)
+    denom = mm * mp + bfloor2
+    return 1.0 - (bxm * bxp + bym * byp + bzm * bzp) / denom
+end
+
 @inline function _detect_cell(
         d::MagneticShearDetector,
         fluid::FluidSolver{Eq},
@@ -235,17 +296,27 @@ end
         j::Int,
         k::Int,
     )::Bool where {Eq}
-    _ = fluid, dx, lev
     use_b(Eq) || return false
     ibx, iby, ibz = iBx(Eq), iBy(Eq), iBz(Eq)
     im, ip, jm, jp, km, kp = _fd_stencil_bounds(u_arr, i, j, k, ndim)
     bf2 = d.b_floor * d.b_floor
-    smax = _pair_shear(u_arr, im, j, k, ip, j, k, ibx, iby, ibz, bf2)
-    if ndim >= 2
-        smax = max(smax, _pair_shear(u_arr, i, jm, k, i, jp, k, ibx, iby, ibz, bf2))
-    end
-    if ndim >= 3
-        smax = max(smax, _pair_shear(u_arr, i, j, km, i, j, kp, ibx, iby, ibz, bf2))
+    if has_b0(fluid.phys)
+        plo = AMReX.prob_lo(fluid.grid, lev)
+        smax = _pair_shear_b0(u_arr, fluid.phys, plo, dx, im, j, k, ip, j, k, ibx, iby, ibz, bf2)
+        if ndim >= 2
+            smax = max(smax, _pair_shear_b0(u_arr, fluid.phys, plo, dx, i, jm, k, i, jp, k, ibx, iby, ibz, bf2))
+        end
+        if ndim >= 3
+            smax = max(smax, _pair_shear_b0(u_arr, fluid.phys, plo, dx, i, j, km, i, j, kp, ibx, iby, ibz, bf2))
+        end
+    else
+        smax = _pair_shear(u_arr, im, j, k, ip, j, k, ibx, iby, ibz, bf2)
+        if ndim >= 2
+            smax = max(smax, _pair_shear(u_arr, i, jm, k, i, jp, k, ibx, iby, ibz, bf2))
+        end
+        if ndim >= 3
+            smax = max(smax, _pair_shear(u_arr, i, j, km, i, j, kp, ibx, iby, ibz, bf2))
+        end
     end
     return smax >= d.threshold
 end
@@ -423,6 +494,8 @@ function detect_kinetic_boxes(
     nlev = n_levels(fgrid)
     det_lev = if level !== nothing
         Int(level)
+    elseif hasfield(typeof(detector), :level_idx) && getfield(detector, :level_idx) >= 0
+        Int(getfield(detector, :level_idx))
     elseif hasfield(typeof(detector), :level) && getfield(detector, :level) !== nothing
         Int(getfield(detector, :level))
     else
@@ -709,6 +782,56 @@ function _update_pic_dynamic_delta!(
     return nothing
 end
 
+function _sync_newly_activated_fullpic_fields!(
+        fluid::FluidSolver{Eq},
+        pic::FullPICSimulation,
+        bridge::UnitBridge,
+        cfg::CouplingConfig,
+    ) where {Eq}
+    _ = cfg
+    nlev = n_levels(fluid.grid)
+    phys = fluid.phys
+    has_fb0 = has_b0(phys)
+    has_pb0 = pic.b0 !== nothing
+    s_B = bridge.s_B
+    s_E = bridge.s_E
+    for lev in 0:(nlev - 1)
+        src = fluid.state_new[lev + 1]
+        cs = pic.grid.cell_status[lev + 1]
+        cB = pic.center_B[lev + 1]
+        pb0 = has_pb0 ? pic.b0.center_B0[lev + 1] : cB
+        plo = AMReX.prob_lo(fluid.grid, lev)
+        dx = AMReX.cell_size(fluid.grid, lev)
+        AMReX.each_fab(cB) do mfi, vbx, b_arr
+            u_arr = AMReX.array4(src, mfi)
+            cs_arr = AMReX.iarray4(cs, mfi)
+            b0_arr = AMReX.array4(pb0, mfi)
+            rx, ry, rz = AMReX.bounds(vbx)
+            @inbounds for k in rz, j in ry, i in rx
+                st = cs_arr[i, j, k, 1]
+                Bit.check_bit(st, _DYN_NEW_CELL_BIT) || continue
+                bx = Float64(u_arr[i, j, k, iBx(Eq)])
+                by = Float64(u_arr[i, j, k, iBy(Eq)])
+                bz = Float64(u_arr[i, j, k, iBz(Eq)])
+                if has_fb0
+                    xc, yc, zc = cell_center(plo, dx, i, j, k)
+                    bx0, by0, bz0 = eval_b0(phys, xc, yc, zc)
+                    bx += Float64(bx0)
+                    by += Float64(by0)
+                    bz += Float64(bz0)
+                end
+                b_arr[i, j, k, 1] = bx * s_B - (has_pb0 ? Float64(b0_arr[i, j, k, 1]) : 0.0)
+                b_arr[i, j, k, 2] = by * s_B - (has_pb0 ? Float64(b0_arr[i, j, k, 2]) : 0.0)
+                b_arr[i, j, k, 3] = bz * s_B - (has_pb0 ? Float64(b0_arr[i, j, k, 3]) : 0.0)
+            end
+        end
+        average_center_to_node!(pic.node_B[lev + 1], cB; is_fake_2d = pic.grid.is_fake_2d)
+        apply_node_B_bc!(pic, lev)
+    end
+    _ = s_E
+    return nothing
+end
+
 function _update_pic_dynamic_delta!(
         sim::CoupledSimulation{<:FluidSolver, <:FullPICSimulation},
         old_occ::Vector{AMReX.JliMultiFabAllocated};
@@ -730,6 +853,9 @@ function _update_pic_dynamic_delta!(
                     weight_scale = 1.0,
                 )
             end
+            if !_is_gpu_grid(fluid.grid)
+                _sync_newly_activated_fullpic_fields!(fluid, pic, sim.unit_bridge, sim.config)
+            end
         end
     finally
         _clear_new_cells_bit!(pic.grid.cell_status)
@@ -744,6 +870,11 @@ function _update_pic_dynamic_delta!(
                 prune_exterior = true, refresh_buffer = false, weight_scale = 1.0,
             )
         end
+    end
+    if pic isa ImplicitPICSimulation
+        sum_implicit_species_moments!(pic)
+    elseif pic isa ExplicitPICSimulation
+        sum_explicit_species_moments!(pic)
     end
     sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = false)
     return nothing

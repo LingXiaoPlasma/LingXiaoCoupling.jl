@@ -1429,6 +1429,8 @@ end
                 @test max_db_s < 1.0e-12
                 @test max_dp_s < 1.0e-12
             end
+
+            include("test_stage1_fixes.jl")
         end
     finally
         GC.gc()

@@ -1,4 +1,5 @@
 using AMReX: AMReX
+using Krylov: Krylov
 using LingXiaoBase: AbstractGeoShape, Bit, BoxShape, DynamicRegionShape, simulation_step,
     simulation_time
 using LingXiaoCoupling

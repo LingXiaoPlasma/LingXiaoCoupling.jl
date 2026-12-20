@@ -16,12 +16,12 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractCoupledSimulation, AbstractGeoSha
 import LingXiaoBase: couple!, primary_solver, regrid_coupled!, secondary_solver, step!
 using LingXiaoFluid: LingXiaoFluid, AbstractEquation, AbstractSingleFluidMhd, BCConfig, BC_FIXED, BC_FLOAT,
     BC_INFLOW, BC_PERIODIC, BC_REFLECT, BC_VARY, FiveMomentEq, FiveMomentPhysics, FluidGrid,
-    FluidSolver, MhdEq, MhdPhysics, MultiIonEq,
+    FluidSolver, MhdEq, MhdMultiSpeciesEq, MhdPhysics, MultiIonEq,
     OuterBCType, SixMomentEq, SixMomentPhysics, TenMomentEq, TenMomentPhysics,
     advance!, average_down!, eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iEx, iEy, iEz,
     iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar, iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy,
-    iFluidPyz, iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, nface_comp,
-    nfluid, nflux, nvar, regrid!, use_aniso, use_b, use_pe
+    iFluidPyz, iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nface_comp,
+    nfluid, nflux, nspecies, nvar, regrid!, use_aniso, use_b, use_pe
 import LingXiaoFluid: extract_pic_coupling_state!, inject_pic_feedback!, mark_pic_region!
 using LingXiaoIO: LingXiaoIO
 using LingXiaoPIC: LingXiaoPIC, BC_CONDUCTING, BC_INFLOW as PIC_BC_INFLOW, BC_OUTFLOW,
@@ -42,6 +42,8 @@ using LingXiaoPIC: LingXiaoPIC, BC_CONDUCTING, BC_INFLOW as PIC_BC_INFLOW, BC_OU
 using PrecompileTools: @compile_workload, @setup_workload
 using TimerOutputs: TimerOutput, @timeit
 import TimerOutputs: get_timer, print_timer, reset_timer!
+
+@inline _fluid_eq_type(::FluidSolver{Eq}) where {Eq} = Eq
 
 include("units_bridge.jl")
 include("config.jl")
@@ -90,7 +92,8 @@ export CoupledIonosphereManager, attach_coupled_ionosphere!, extract_coupled_fac
 export CurrentDensityDetector, MagneticShearDetector, PressureGradientDetector,
     CompositeDetector, FunctionDetector, detect_kinetic_boxes, update_dynamic_region!,
     LoadBalanceWeights, compute_box_costs, compute_load_imbalance, rebalance_coupled!
-export step!, save_checkpoint!, load_checkpoint!, get_timer, reset_timer!, print_timer
+export step!, save_checkpoint!, load_checkpoint!, coupled_checkpoint_callback,
+    get_timer, reset_timer!, print_timer
 
 @setup_workload begin
     @compile_workload begin

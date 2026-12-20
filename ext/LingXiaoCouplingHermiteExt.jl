@@ -9,18 +9,21 @@ import LingXiaoCoupling: CoupledMhdHermiteSimulation, CoupledSimulation, Couplin
     _gpu_mask_hermite_rhs!, _gpu_sync_fluid_to_hermite_state!,
     _gpu_sync_hermite_to_fluid_lev!, _gpu_write_hermite_exterior_em_from_fluid!,
     _is_gpu_grid, _load_secondary_checkpoint!, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value, _mhd_val,
-    _prepare_regrid_secondary_snapshot!, _save_secondary_checkpoint!, active_coupling_levels, advance_kinetic_substep!,
+    _prepare_regrid_secondary_snapshot!, _reset_adapter_buffers_after_load!,
+    _save_secondary_checkpoint!, _tag_new_cells_bit!, _clear_new_cells_bit!,
+    _update_pic_dynamic_delta!,
+    active_coupling_levels, advance_kinetic_substep!,
     build_unit_bridge, compute_kinetic_dt, dg_gll_to_fv, invalidate_snapshot!,
     mark_coupling_region!, regrid_coupled!, regrid_secondary!,
     sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, sync_kinetic_to_fluid!,
     validate_coupling_config, verify_shared_grid
-using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MultiIonEq, average_down!,
+using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MhdMultiSpeciesEq, MultiIonEq, average_down!,
     eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz,
-    iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, regrid!, use_aniso,
-    use_pe
+    iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nspecies,
+    regrid!, use_aniso, use_pe
 using LingXiaoHermite: LingXiaoHermite, CubicCollisions, HermiteGrid, HermiteSimulation,
     HermiteSpecies, NoCollisions, compute_cfl_dt, compute_moments!,
-    extract_hermite_moments!, fill_em_ghosts!, fill_maxwellian_1d_coeffs!
+    extract_hermite_moments!, fill_em_ghosts!, fill_maxwellian_1d_coeffs!, init_background_B!
 using TimerOutputs: TimerOutput, @timeit
 
 mutable struct MhdHermiteAdapterState
@@ -44,6 +47,7 @@ mutable struct MhdHermiteAdapterState
     old_dm::Union{Nothing, AMReX.JlDistributionMappingAllocated}
     old_coupling_level::Int
     has_regrid_snap::Bool
+    uncovered_cache::Dict{UInt64, Any}
 end
 
 function MhdHermiteAdapterState()
@@ -52,7 +56,30 @@ function MhdHermiteAdapterState()
         nothing, nothing, nothing, nothing, nothing, nothing, nothing,
         Float64[], Float64[], Float64[],
         AMReX.JlMultiFabAllocated[], Any[], nothing, nothing, 0, false,
+        Dict{UInt64, Any}(),
     )
+end
+
+function _populate_hermite_b0_from_fluid!(
+        hsim::HermiteSimulation,
+        fluid::FluidSolver,
+        bridge::UnitBridge,
+    )
+    has_b0(fluid.phys) || return nothing
+    phys = fluid.phys
+    s_B = bridge.s_B
+    init_background_B!(hsim.fields, hsim.grid, (x, y, z) -> begin
+        b0 = eval_b0(phys, Float64(x), Float64(y), Float64(z))
+        (Float64(b0[1]) * s_B, Float64(b0[2]) * s_B, Float64(b0[3]) * s_B)
+    end)
+    return nothing
+end
+
+function _reset_adapter_buffers_after_load!(
+        sim::CoupledSimulation{<:FluidSolver, <:HermiteSimulation},
+    )
+    empty!(sim.adapter_state.uncovered_cache)
+    return nothing
 end
 
 function _ensure_hermite_buffers!(state::MhdHermiteAdapterState, hgrid::HermiteGrid{ND}) where {ND}
@@ -145,6 +172,9 @@ function CoupledSimulation(
         levels = active_coupling_levels(fluid.grid, config),
     )
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
+    if has_b0(fluid.phys)
+        _populate_hermite_b0_from_fluid!(hermite, fluid, bridge)
+    end
     if init_fields
         sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = true)
     end
@@ -621,6 +651,8 @@ function sync_fluid_to_kinetic_state!(
         st -> !Bit.is_kinetic_active(st)
     elseif mode === :newly_active
         st -> Bit.is_kinetic_active(st)
+    elseif mode === :dyn_new
+        st -> Bit.is_dyn_new_cell(st)
     else
         throw(ArgumentError("Unknown state sync mode $(repr(mode))."))
     end
@@ -698,6 +730,7 @@ function _fill_hermite_uncovered_traces!(
     if fluid.grid.is_gpu
         _gpu_fill_hermite_uncovered_traces!(
             sp_state, hgrid, fluid, snap, bridge, cfg, t_frac, wpe_wce, mu,
+            adapter.uncovered_cache,
         )
         return nothing
     end
@@ -881,7 +914,24 @@ function _write_hermite_fluid_cell!(
     ) where {Eq <: AbstractSingleFluidMhd}
     om = 1.0 - eff_alpha
     @inbounds begin
-        u_arr[i, j, k, iRho(Eq)] = om * u_arr[i, j, k, iRho(Eq)] + eff_alpha * rho
+        rho_old = u_arr[i, j, k, iRho(Eq)]
+        rho_new = om * rho_old + eff_alpha * rho
+        u_arr[i, j, k, iRho(Eq)] = rho_new
+        if Eq <: MhdMultiSpeciesEq
+            ns = nspecies(Eq)
+            sp0 = iSp0(Eq)
+            if rho_old > 1.0e-30
+                fac = rho_new / rho_old
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = max(0.0, u_arr[i, j, k, sp0 + s] * fac)
+                end
+            else
+                share = max(0.0, rho_new) / ns
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = share
+                end
+            end
+        end
         u_arr[i, j, k, iRhoUx(Eq)] = om * u_arr[i, j, k, iRhoUx(Eq)] + eff_alpha * mx
         u_arr[i, j, k, iRhoUy(Eq)] = om * u_arr[i, j, k, iRhoUy(Eq)] + eff_alpha * my
         u_arr[i, j, k, iRhoUz(Eq)] = om * u_arr[i, j, k, iRhoUz(Eq)] + eff_alpha * mz
@@ -1195,10 +1245,14 @@ function regrid_secondary!(
     state = sim.adapter_state
 
     reallocate_fields!(hsim)
+    empty!(state.uncovered_cache)
     mark_coupling_region!(
         fluid.grid.cell_status, fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, sim.config),
     )
+    if has_b0(fluid.phys)
+        _populate_hermite_b0_from_fluid!(hsim, fluid, sim.unit_bridge)
+    end
     sync_fluid_to_kinetic_state!(sim, 1.0; mode = :init)
     sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = true)
 
@@ -1230,6 +1284,27 @@ function regrid_secondary!(
     empty!(state.old_em)
     empty!(state.old_species_C)
     return sim
+end
+
+function _update_pic_dynamic_delta!(
+        sim::CoupledSimulation{<:FluidSolver, <:HermiteSimulation},
+        old_occ::Vector{AMReX.JliMultiFabAllocated};
+        reseed_new_cells::Bool,
+        prune_deactivated::Bool,
+    )
+    _ = prune_deactivated
+    fluid = sim.primary
+    if reseed_new_cells
+        _tag_new_cells_bit!(fluid.grid.cell_status, old_occ)
+        try
+            sync_fluid_to_kinetic_state!(sim, 1.0; mode = :dyn_new)
+        finally
+            _clear_new_cells_bit!(fluid.grid.cell_status)
+        end
+    end
+    sync_fluid_to_kinetic_state!(sim, 1.0; mode = :buffer)
+    sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = false)
+    return nothing
 end
 
 function _save_secondary_checkpoint!(secondary::HermiteSimulation, dir::AbstractString)

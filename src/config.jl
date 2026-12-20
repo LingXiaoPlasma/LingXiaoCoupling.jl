@@ -13,7 +13,7 @@ Configuration parameters controlling shared-`AMReX.AmrCore` multi-solver couplin
 - `Te_Ti_ratio::Float64`: electron-to-ion temperature ratio used to split single-fluid pressure when `MhdPeEq` is absent.
 - `preserve_kinetic_on_regrid::Bool`: preserve active kinetic fields across overlapping cells during `regrid_coupled!`.
 - `coupling_levels::Symbol`: `:all` (full AMR hierarchy masked) or `:finest` (AMR level-embedded on `finest_level`).
-- `min_coupling_level::Int`: explicit minimum AMR level when `coupling_levels === :range` or override (`0` by default).
+- `min_coupling_level::Int`: explicit minimum AMR level when `coupling_levels === :all` (`0` by default).
 - `sponge_rate::Float64`: buffer relaxation rate (`0 <= rate <= 1`) for explicit EM boundary wave damping.
 - `splitting::Symbol`: operator-splitting order for fluid–kinetic coupling (`:lie` or `:strang`).
 """

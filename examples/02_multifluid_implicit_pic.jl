@@ -25,6 +25,7 @@
 using AMReX: AMReX
 using CairoMakie: Axis, Colorbar, Figure, Makie, MarkerElement, axislegend, heatmap!,
     hlines!, lines!, scatter!
+using Krylov: Krylov
 using LingXiaoBase: AbstractGeoShape, BoxShape, simulation_step, simulation_time
 using LingXiaoCoupling: CoupledMhdImplicitPicSimulation, CouplingConfig, LingXiaoCoupling,
     coupling_region, shared_amr, step!, unit_bridge

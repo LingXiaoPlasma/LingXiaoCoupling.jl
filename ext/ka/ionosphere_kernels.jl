@@ -248,7 +248,7 @@ function _gpu_extract_coupled_fac!(
     has_b_fl = has_b0(phys)
 
     typeof(phys) <: LF.AbstractPhysics || throw(ArgumentError("Invalid fluid physics"))
-    eqT = typeof(phys).parameters[1]
+    eqT = LC._fluid_eq_type(fluid)
     ibx, iby, ibz = iBx(eqT), iBy(eqT), iBz(eqT)
 
     nt = mgr.solver.n_theta

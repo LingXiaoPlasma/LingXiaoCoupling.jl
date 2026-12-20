@@ -434,7 +434,7 @@ end
         j::Int,
         k::Int,
     )::Bool where {Eq}
-    if d.mode === :any
+    if !d.is_all
         return _comp_any(d.detectors, Eq, u_arr, dx, ndim, i, j, k)
     end
     return _comp_all(d.detectors, Eq, u_arr, dx, ndim, i, j, k)
@@ -565,7 +565,7 @@ function _gpu_detect_kinetic_boxes_local!(
     dom_hi = fgrid.config.prob_hi
     check_leaf = det_lev < (nlev - 1)
 
-    if !(detector isa FunctionDetector) && isbitstype(typeof(detector))
+    if !(detector isa FunctionDetector) && isbitstype(typeof(detector)) && !has_b0(fluid.phys)
         d_u = _get_desc(mf)
         d_u.n_fabs == 0 && return nothing
         d_cs = _get_desc(cs)

@@ -11,6 +11,7 @@ mutable struct MhdPicAdapterState
     seed_rho::Vector{AMReX.JlMultiFabAllocated}
     seed_u::Vector{AMReX.JlMultiFabAllocated}
     seed_uth::Vector{AMReX.JlMultiFabAllocated}
+    species_to_fluid::Vector{Int}
 end
 
 function MhdPicAdapterState()
@@ -20,7 +21,18 @@ function MhdPicAdapterState()
         AMReX.JlMultiFabAllocated[],
         AMReX.JlMultiFabAllocated[],
         AMReX.JlMultiFabAllocated[],
+        Int[],
     )
+end
+
+function MhdPicAdapterState(
+        cb::Vector{AMReX.JlMultiFabAllocated},
+        cm::Vector{AMReX.JlMultiFabAllocated},
+        sr::Vector{AMReX.JlMultiFabAllocated},
+        su::Vector{AMReX.JlMultiFabAllocated},
+        suth::Vector{AMReX.JlMultiFabAllocated},
+    )
+    return MhdPicAdapterState(cb, cm, sr, su, suth, Int[])
 end
 
 function _ensure_coupling_buffers!(state::MhdPicAdapterState, pgrid::PICGrid, nlev::Int)
@@ -81,8 +93,23 @@ function _inherit_pic_part_bc(bc::BCConfig, grid::FluidGrid)::ParticleBCConfig
     return ParticleBCConfig(; lo = lo, hi = hi, absorb_at_body = true)
 end
 
+struct ScaledMagneticField{F <: LingXiaoFluid.AbstractMagneticField} <: LingXiaoFluid.AbstractMagneticField
+    field::F
+    scale::Float64
+end
+
+@inline function (s::ScaledMagneticField)(x::Real, y::Real, z::Real)
+    b = s.field(Float64(x), Float64(y), Float64(z))
+    return (Float64(b[1]) * s.scale, Float64(b[2]) * s.scale, Float64(b[3]) * s.scale)
+end
+
 function _inherit_pic_b0(phys, bridge::UnitBridge)
-    if has_b0(phys) && hasfield(typeof(phys), :dipole_center) && hasfield(typeof(phys), :dipole_moment)
+    has_b0(phys) || return nothing
+    if hasfield(typeof(phys), :b0_field)
+        bf = getfield(phys, :b0_field)
+        bf !== nothing && return IntrinsicBField(; extra = ScaledMagneticField(bf, bridge.s_B))
+    end
+    if hasfield(typeof(phys), :dipole_center) && hasfield(typeof(phys), :dipole_moment)
         dc = phys.dipole_center
         dm = phys.dipole_moment .* bridge.s_B
         return IntrinsicBField(; dipole = DipoleB0(dc, dm))
@@ -216,6 +243,7 @@ function CoupledMhdPicSimulation(
         part_bc::Union{Nothing, ParticleBCConfig} = nothing,
         intrinsic_field::Union{Nothing, IntrinsicBField} = nothing,
         init_particles::Bool = true,
+        species_to_fluid::Vector{Int} = Int[],
     ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}}
     punits = pic_units === nothing ?
         (fluid.units isa MhdUnits ? _default_pic_physical_units(fluid.units) : fluid.units) :
@@ -250,7 +278,11 @@ function CoupledMhdPicSimulation(
         intrinsic_field = b0_cfg,
     )
 
-    state = MhdPicAdapterState()
+    state = MhdPicAdapterState(
+        AMReX.JlMultiFabAllocated[], AMReX.JlMultiFabAllocated[],
+        AMReX.JlMultiFabAllocated[], AMReX.JlMultiFabAllocated[],
+        AMReX.JlMultiFabAllocated[], copy(species_to_fluid),
+    )
     coupled = CoupledMhdPicSimulation{Eq, typeof(fluid), typeof(pic), typeof(reg.shapes)}(
         fluid,
         pic,
@@ -1125,7 +1157,25 @@ end
     om = one(T) - eff_alpha
     pmin = T(1.0e-12)
     @inbounds begin
-        u_arr[i, j, k, iRho(Eq)] = om * T(u_arr[i, j, k, iRho(Eq)]) + eff_alpha * rho
+        rho_old = T(u_arr[i, j, k, iRho(Eq)])
+        rho_new = om * rho_old + eff_alpha * rho
+        u_arr[i, j, k, iRho(Eq)] = rho_new
+        if Eq <: MhdMultiSpeciesEq
+            ns = nspecies(Eq)
+            sp0 = iSp0(Eq)
+            rmin = T(1.0e-30)
+            if rho_old > rmin
+                fac = rho_new / rho_old
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = max(zero(T), T(u_arr[i, j, k, sp0 + s]) * fac)
+                end
+            else
+                share = max(zero(T), rho_new) * inv(T(ns))
+                for s in 0:(ns - 1)
+                    u_arr[i, j, k, sp0 + s] = share
+                end
+            end
+        end
         u_arr[i, j, k, iRhoUx(Eq)] = om * T(u_arr[i, j, k, iRhoUx(Eq)]) + eff_alpha * mx
         u_arr[i, j, k, iRhoUy(Eq)] = om * T(u_arr[i, j, k, iRhoUy(Eq)]) + eff_alpha * my
         u_arr[i, j, k, iRhoUz(Eq)] = om * T(u_arr[i, j, k, iRhoUz(Eq)]) + eff_alpha * mz
@@ -1254,7 +1304,8 @@ function _sync_hybrid_to_fluid_core!(
         bridge::UnitBridge,
         cfg::CouplingConfig,
         timer::TimerOutput,
-        alpha_f::Float64,
+        alpha_f::Float64;
+        species_to_fluid::Vector{Int} = Int[],
     ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}}
     @timeit timer "sync_pic_to_fluid!" begin
         fgrid = fluid.grid
@@ -1286,7 +1337,31 @@ function _sync_hybrid_to_fluid_core!(
             plo = AMReX.prob_lo(fgrid, lev)
             dx = AMReX.cell_size(fgrid, lev)
 
-            if fgrid.is_gpu
+            if Eq <: MultiIonEq && !isempty(species_to_fluid) && length(species_to_fluid) == nspec
+                if fgrid.is_gpu
+                    h_u = AMReX.copy_mf_to_host!(AMReX.pinned_multifab(dst_u), dst_u; nghost = 0, sync = true)
+                    h_cs = AMReX.copy_mf_to_host!(AMReX.pinned_imultifab(cs), cs; nghost = 0, sync = true)
+                    h_cb = AMReX.copy_mf_to_host!(AMReX.pinned_multifab(cB), cB; nghost = 0, sync = true)
+                    h_cpe = use_pe_eq ? AMReX.copy_mf_to_host!(AMReX.pinned_multifab(cPe), cPe; nghost = 0, sync = true) : h_cb
+                    h_b0 = has_pic_b0 ? AMReX.copy_mf_to_host!(AMReX.pinned_multifab(b0_mf), b0_mf; nghost = 0, sync = true) : h_cb
+                    h_w = has_blend ? AMReX.copy_mf_to_host!(AMReX.pinned_multifab(w_mf), w_mf; nghost = 0, sync = true) : h_cpe
+                    h_sp_m = [AMReX.copy_mf_to_host!(AMReX.pinned_multifab(pic.node_plasma[s][lev + 1]), pic.node_plasma[s][lev + 1]; nghost = 1, sync = true) for s in 1:nspec]
+                    _inject_multiion_mapped_pic_arrays!(
+                        h_u, h_cs, h_cb, h_cpe, h_b0, h_w, h_sp_m, pic,
+                        plo, dx, phys, Eq, k_hi, avg_w,
+                        use_pe_eq, te, p0_e, inv_rho0_e, gamma_e,
+                        alpha_f, bridge, has_fluid_b0, has_pic_b0, has_blend, species_to_fluid,
+                    )
+                    AMReX.copy_mf_from_host!(dst_u, h_u; nghost = 0)
+                else
+                    _inject_multiion_mapped_pic_to_fluid_level!(
+                        dst_u, cs, cB, cPe, b0_mf, w_mf, pic, lev,
+                        plo, dx, phys, Eq, k_hi, avg_w,
+                        use_pe_eq, te, p0_e, inv_rho0_e, gamma_e,
+                        alpha_f, bridge, has_fluid_b0, has_pic_b0, has_blend, species_to_fluid,
+                    )
+                end
+            elseif fgrid.is_gpu
                 _gpu_inject_hybrid_to_fluid!(
                     dst_u, cs, cB, cPe, b0_mf, w_mf, pic, fluid, lev,
                     k_hi, avg_w, use_pe_eq, te, p0_e, inv_rho0_e, gamma_e,
@@ -1321,6 +1396,195 @@ function _sync_hybrid_to_fluid_core!(
 
         average_down!(fluid)
         fill_ghost_cells!(fluid, fluid.time)
+    end
+    return nothing
+end
+
+function _inject_multiion_mapped_pic_arrays!(
+        dst_u, cs, cB, cPe, b0_mf, w_mf, sp_m_mfs, pic::HybridSimulation,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        phys::Phys, ::Type{MultiIonEq{NF, UsePe}}, k_hi::Int, avg_w::Float64,
+        use_pe_eq::Bool, te::Float64, p0_e::Float64, inv_rho0_e::Float64, gamma_e::Float64,
+        alpha::Float64, bridge::UnitBridge,
+        has_fluid_b0::Bool, has_pic_b0::Bool, has_blend::Bool,
+        species_to_fluid::Vector{Int},
+    ) where {NF, UsePe, Phys}
+    Eq = MultiIonEq{NF, UsePe}
+    nspec = length(pic.species)
+    inv_rho = bridge.inv_rho
+    inv_v = bridge.inv_v
+    inv_P = bridge.inv_P
+    inv_B = bridge.inv_B
+    inv_m = inv_rho * inv_v
+    pmin = 1.0e-12
+    rho_acc = zeros(Float64, NF)
+    mx_acc = zeros(Float64, NF)
+    my_acc = zeros(Float64, NF)
+    mz_acc = zeros(Float64, NF)
+    sxx_acc = zeros(Float64, NF)
+    syy_acc = zeros(Float64, NF)
+    szz_acc = zeros(Float64, NF)
+    has_f = zeros(Bool, NF)
+
+    AMReX.each_fab(dst_u) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs, mfi)
+        pic_b = AMReX.array4(cB, mfi)
+        pe_arr = AMReX.array4(cPe, mfi)
+        b0_arr = AMReX.array4(b0_mf, mfi)
+        w_arr = AMReX.array4(w_mf, mfi)
+        sp_m_arrs = ntuple(s -> AMReX.array4(sp_m_mfs[s], mfi), nspec)
+
+        @inbounds for k in rz, j in ry, i in rx
+            st = cs_arr[i, j, k, 1]
+            (Bit.is_true_leaf(st) && Bit.is_kinetic_active(st)) || continue
+            eff_alpha = has_blend ? alpha * w_arr[i, j, k, 1] : alpha
+            eff_alpha > 0.0 || continue
+            om = 1.0 - eff_alpha
+
+            fill!(rho_acc, 0.0); fill!(mx_acc, 0.0); fill!(my_acc, 0.0); fill!(mz_acc, 0.0)
+            fill!(sxx_acc, 0.0); fill!(syy_acc, 0.0); fill!(szz_acc, 0.0); fill!(has_f, false)
+            rho_tot = 0.0
+            for s in 1:nspec
+                pic.species[s].config.is_neutral && continue
+                f = species_to_fluid[s]
+                (1 <= f <= NF) || continue
+                rs, mxs, mys, mzs, pxxs, pyys, pzzs, _, _, _ =
+                    _pic_cell_moments_single(sp_m_arrs[s], i, j, k, k_hi, avg_w)
+                rs > 1.0e-20 || continue
+                inv_rs = inv(rs)
+                has_f[f] = true
+                rho_tot += rs
+                rho_acc[f] += rs
+                mx_acc[f] += mxs; my_acc[f] += mys; mz_acc[f] += mzs
+                sxx_acc[f] += pxxs + mxs * mxs * inv_rs
+                syy_acc[f] += pyys + mys * mys * inv_rs
+                szz_acc[f] += pzzs + mzs * mzs * inv_rs
+            end
+            rho_tot > 1.0e-12 || continue
+
+            for f in 1:NF
+                has_f[f] || continue
+                rf = rho_acc[f]
+                inv_rf = inv(rf)
+                pxx_f = max(0.0, sxx_acc[f] - mx_acc[f] * mx_acc[f] * inv_rf)
+                pyy_f = max(0.0, syy_acc[f] - my_acc[f] * my_acc[f] * inv_rf)
+                pzz_f = max(0.0, szz_acc[f] - mz_acc[f] * mz_acc[f] * inv_rf)
+                pf = max(pmin, ((pxx_f + pyy_f + pzz_f) / 3.0) * inv_P)
+                u_arr[i, j, k, iFluidRho(Eq, f)] = om * u_arr[i, j, k, iFluidRho(Eq, f)] + eff_alpha * (rf * inv_rho)
+                u_arr[i, j, k, iFluidMx(Eq, f)] = om * u_arr[i, j, k, iFluidMx(Eq, f)] + eff_alpha * (mx_acc[f] * inv_m)
+                u_arr[i, j, k, iFluidMy(Eq, f)] = om * u_arr[i, j, k, iFluidMy(Eq, f)] + eff_alpha * (my_acc[f] * inv_m)
+                u_arr[i, j, k, iFluidMz(Eq, f)] = om * u_arr[i, j, k, iFluidMz(Eq, f)] + eff_alpha * (mz_acc[f] * inv_m)
+                u_arr[i, j, k, iFluidP(Eq, f)] = om * u_arr[i, j, k, iFluidP(Eq, f)] + eff_alpha * pf
+            end
+
+            b0p1 = has_pic_b0 ? b0_arr[i, j, k, 1] : 0.0
+            b0p2 = has_pic_b0 ? b0_arr[i, j, k, 2] : 0.0
+            b0p3 = has_pic_b0 ? b0_arr[i, j, k, 3] : 0.0
+            b0f = has_fluid_b0 ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+            u_arr[i, j, k, iBx(Eq)] = om * u_arr[i, j, k, iBx(Eq)] + eff_alpha * ((pic_b[i, j, k, 1] + b0p1) * inv_B - b0f[1])
+            u_arr[i, j, k, iBy(Eq)] = om * u_arr[i, j, k, iBy(Eq)] + eff_alpha * ((pic_b[i, j, k, 2] + b0p2) * inv_B - b0f[2])
+            u_arr[i, j, k, iBz(Eq)] = om * u_arr[i, j, k, iBz(Eq)] + eff_alpha * ((pic_b[i, j, k, 3] + b0p3) * inv_B - b0f[3])
+            if UsePe
+                pe_p = use_pe_eq ? pe_arr[i, j, k, 1] : polytropic_closure(rho_tot, p0_e, inv_rho0_e, gamma_e, te)
+                u_arr[i, j, k, iPe(Eq)] = om * u_arr[i, j, k, iPe(Eq)] + eff_alpha * max(pmin, pe_p * inv_P)
+            end
+        end
+    end
+    return nothing
+end
+
+function _inject_multiion_mapped_pic_to_fluid_level!(
+        dst_u, cs, cB, cPe, b0_mf, w_mf, pic::HybridSimulation, lev::Int,
+        plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
+        phys::Phys, ::Type{MultiIonEq{NF, UsePe}}, k_hi::Int, avg_w::Float64,
+        use_pe_eq::Bool, te::Float64, p0_e::Float64, inv_rho0_e::Float64, gamma_e::Float64,
+        alpha::Float64, bridge::UnitBridge,
+        has_fluid_b0::Bool, has_pic_b0::Bool, has_blend::Bool,
+        species_to_fluid::Vector{Int},
+    ) where {NF, UsePe, Phys}
+    Eq = MultiIonEq{NF, UsePe}
+    nspec = length(pic.species)
+    inv_rho = bridge.inv_rho
+    inv_v = bridge.inv_v
+    inv_P = bridge.inv_P
+    inv_B = bridge.inv_B
+    inv_m = inv_rho * inv_v
+    pmin = 1.0e-12
+
+    rho_acc = zeros(Float64, NF)
+    mx_acc = zeros(Float64, NF)
+    my_acc = zeros(Float64, NF)
+    mz_acc = zeros(Float64, NF)
+    sxx_acc = zeros(Float64, NF)
+    syy_acc = zeros(Float64, NF)
+    szz_acc = zeros(Float64, NF)
+    has_f = zeros(Bool, NF)
+
+    AMReX.each_fab(dst_u) do mfi, vbx, u_arr
+        rx, ry, rz = AMReX.bounds(vbx)
+        cs_arr = AMReX.iarray4(cs, mfi)
+        pic_b = AMReX.array4(cB, mfi)
+        pe_arr = AMReX.array4(cPe, mfi)
+        b0_arr = AMReX.array4(b0_mf, mfi)
+        w_arr = AMReX.array4(w_mf, mfi)
+        sp_m_arrs = ntuple(s -> AMReX.array4(pic.node_plasma[s][lev + 1], mfi), nspec)
+
+        @inbounds for k in rz, j in ry, i in rx
+            st = cs_arr[i, j, k, 1]
+            (Bit.is_true_leaf(st) && Bit.is_kinetic_active(st)) || continue
+            eff_alpha = has_blend ? alpha * w_arr[i, j, k, 1] : alpha
+            eff_alpha > 0.0 || continue
+            om = 1.0 - eff_alpha
+
+            fill!(rho_acc, 0.0); fill!(mx_acc, 0.0); fill!(my_acc, 0.0); fill!(mz_acc, 0.0)
+            fill!(sxx_acc, 0.0); fill!(syy_acc, 0.0); fill!(szz_acc, 0.0); fill!(has_f, false)
+            rho_tot = 0.0
+            for s in 1:nspec
+                pic.species[s].config.is_neutral && continue
+                f = species_to_fluid[s]
+                (1 <= f <= NF) || continue
+                rs, mxs, mys, mzs, pxxs, pyys, pzzs, _, _, _ =
+                    _pic_cell_moments_single(sp_m_arrs[s], i, j, k, k_hi, avg_w)
+                rs > 1.0e-20 || continue
+                inv_rs = inv(rs)
+                has_f[f] = true
+                rho_tot += rs
+                rho_acc[f] += rs
+                mx_acc[f] += mxs; my_acc[f] += mys; mz_acc[f] += mzs
+                sxx_acc[f] += pxxs + mxs * mxs * inv_rs
+                syy_acc[f] += pyys + mys * mys * inv_rs
+                szz_acc[f] += pzzs + mzs * mzs * inv_rs
+            end
+            rho_tot > 1.0e-12 || continue
+
+            for f in 1:NF
+                has_f[f] || continue
+                rf = rho_acc[f]
+                inv_rf = inv(rf)
+                pxx_f = max(0.0, sxx_acc[f] - mx_acc[f] * mx_acc[f] * inv_rf)
+                pyy_f = max(0.0, syy_acc[f] - my_acc[f] * my_acc[f] * inv_rf)
+                pzz_f = max(0.0, szz_acc[f] - mz_acc[f] * mz_acc[f] * inv_rf)
+                pf = max(pmin, ((pxx_f + pyy_f + pzz_f) / 3.0) * inv_P)
+                u_arr[i, j, k, iFluidRho(Eq, f)] = om * u_arr[i, j, k, iFluidRho(Eq, f)] + eff_alpha * (rf * inv_rho)
+                u_arr[i, j, k, iFluidMx(Eq, f)] = om * u_arr[i, j, k, iFluidMx(Eq, f)] + eff_alpha * (mx_acc[f] * inv_m)
+                u_arr[i, j, k, iFluidMy(Eq, f)] = om * u_arr[i, j, k, iFluidMy(Eq, f)] + eff_alpha * (my_acc[f] * inv_m)
+                u_arr[i, j, k, iFluidMz(Eq, f)] = om * u_arr[i, j, k, iFluidMz(Eq, f)] + eff_alpha * (mz_acc[f] * inv_m)
+                u_arr[i, j, k, iFluidP(Eq, f)] = om * u_arr[i, j, k, iFluidP(Eq, f)] + eff_alpha * pf
+            end
+
+            b0p1 = has_pic_b0 ? b0_arr[i, j, k, 1] : 0.0
+            b0p2 = has_pic_b0 ? b0_arr[i, j, k, 2] : 0.0
+            b0p3 = has_pic_b0 ? b0_arr[i, j, k, 3] : 0.0
+            b0f = has_fluid_b0 ? eval_b0(phys, cell_center(plo, dx, i, j, k)...) : (0.0, 0.0, 0.0)
+            u_arr[i, j, k, iBx(Eq)] = om * u_arr[i, j, k, iBx(Eq)] + eff_alpha * ((pic_b[i, j, k, 1] + b0p1) * inv_B - b0f[1])
+            u_arr[i, j, k, iBy(Eq)] = om * u_arr[i, j, k, iBy(Eq)] + eff_alpha * ((pic_b[i, j, k, 2] + b0p2) * inv_B - b0f[2])
+            u_arr[i, j, k, iBz(Eq)] = om * u_arr[i, j, k, iBz(Eq)] + eff_alpha * ((pic_b[i, j, k, 3] + b0p3) * inv_B - b0f[3])
+            if UsePe
+                pe_p = use_pe_eq ? pe_arr[i, j, k, 1] : polytropic_closure(rho_tot, p0_e, inv_rho0_e, gamma_e, te)
+                u_arr[i, j, k, iPe(Eq)] = om * u_arr[i, j, k, iPe(Eq)] + eff_alpha * max(pmin, pe_p * inv_P)
+            end
+        end
     end
     return nothing
 end
@@ -1433,7 +1697,8 @@ function sync_pic_to_fluid!(
     )
     _sync_hybrid_to_fluid_core!(
         coupled.fluid, coupled.pic, coupled.sdf_weights, coupled.unit_bridge,
-        coupled.config, coupled.timer, Float64(alpha),
+        coupled.config, coupled.timer, Float64(alpha);
+        species_to_fluid = coupled.adapter_state.species_to_fluid,
     )
     return coupled
 end
@@ -1444,7 +1709,8 @@ function sync_kinetic_to_fluid!(
     )
     _sync_hybrid_to_fluid_core!(
         sim.primary, sim.secondary, sim.sdf_weights, sim.unit_bridge,
-        sim.config, sim.timer, Float64(alpha),
+        sim.config, sim.timer, Float64(alpha);
+        species_to_fluid = sim.adapter_state.species_to_fluid,
     )
     return sim
 end

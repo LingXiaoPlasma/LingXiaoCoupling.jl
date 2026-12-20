@@ -19,6 +19,7 @@ end
 using AMReX: AMReX
 const IS_SP = AMReX.AMREX_REAL_TYPE === Float32
 using IonosphereElectrodynamics: IonosphereConfig, IonosphereSolver, UniformConductance
+using Krylov: Krylov
 using LingXiaoBase: AbstractGeoShape, Bit, BoxShape, DynamicRegionShape,
     contains_point, grid, simulation_step, simulation_time
 using LingXiaoBoltzX: Simulation as BoltzXSimulation
