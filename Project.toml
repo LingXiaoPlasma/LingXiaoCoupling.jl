@@ -22,6 +22,7 @@ LingXiaoHermite = "c8d5a210-9e4b-4c23-8b6d-4f7e3a9c2b51"
 
 [extensions]
 LingXiaoCouplingBoltzXExt = "LingXiaoBoltzX"
+LingXiaoCouplingBoltzXHermiteExt = ["LingXiaoBoltzX", "LingXiaoHermite"]
 LingXiaoCouplingBoltzXKAExt = ["LingXiaoBoltzX", "KernelAbstractions", "Adapt"]
 LingXiaoCouplingExosphereExt = "Exosphere"
 LingXiaoCouplingHermiteExt = "LingXiaoHermite"

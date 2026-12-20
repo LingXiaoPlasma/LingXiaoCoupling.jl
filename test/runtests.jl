@@ -1434,6 +1434,7 @@ end
             include("test_stage2_core.jl")
             include("test_stage3a_moment_hermite.jl")
             include("test_stage3b_fluid_fluid.jl")
+            include("test_stage3c_kinetic_kinetic.jl")
         end
     finally
         GC.gc()
