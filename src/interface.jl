@@ -272,19 +272,47 @@ after the primary solver has regridded the shared `AMReX.AmrCore`.
 """
 function regrid_secondary! end
 
+function advance_primary!(primary::FluidSolver, dt::Float64)
+    return advance!(primary, dt)
+end
+
+function post_advance_primary!(primary::FluidSolver, time::Float64)
+    return fill_ghost_cells!(primary, time)
+end
+
+function snapshot_primary_state!(snap::MhdTimeSnapshot, primary::FluidSolver)
+    return snapshot_fluid_state!(snap, primary)
+end
+
+function set_snapshot_t1!(snap::MhdTimeSnapshot, t1::Float64)
+    snap.t1 = t1
+    return snap
+end
+
+function primary_regrid!(primary::FluidSolver, time::Float64)
+    return regrid!(primary, time)
+end
+
+function _default_region_mask(primary)::Vector{AMReX.JliMultiFabAllocated}
+    pg = grid(primary)
+    return hasfield(typeof(pg), :cell_status) ? getfield(pg, :cell_status) : AMReX.JliMultiFabAllocated[]
+end
+
 """
-    CoupledSimulation{Primary, Secondary, S, A} <: AbstractSharedGridCoupling
+    CoupledSimulation{Primary, Secondary, S, A, SnapT} <: AbstractSharedGridCoupling
 
 Generic shared-`AMReX.AmrCore` coupled plasma simulation container uniting a `primary`
-background fluid solver (`FluidSolver`) with any `secondary` kinetic solver
-(`HybridSimulation`, `ImplicitPICSimulation`, `ExplicitPICSimulation`,
-`LingXiaoBoltzX.Simulation`, or `LingXiaoHermite.HermiteSimulation`).
+background solver (e.g., `FluidSolver`, `HybridSimulation`, or `LingXiaoBoltzX.Simulation`)
+with any `secondary` embedded solver (`FluidSolver`, `HybridSimulation`,
+`ImplicitPICSimulation`, `ExplicitPICSimulation`, `LingXiaoBoltzX.Simulation`, or
+`LingXiaoHermite.HermiteSimulation`).
 """
 mutable struct CoupledSimulation{
         Primary,
         Secondary,
         S <: Tuple{Vararg{AbstractGeoShape}},
         A,
+        SnapT,
     } <: AbstractSharedGridCoupling
     const primary::Primary
     const secondary::Secondary
@@ -292,11 +320,48 @@ mutable struct CoupledSimulation{
     const config::CouplingConfig
     const unit_bridge::UnitBridge
     sdf_weights::Vector{AMReX.JlMultiFabAllocated}
-    const snapshot::MhdTimeSnapshot
+    const snapshot::SnapT
     adapter_state::A
     time::Float64
     step::Int
     const timer::TimerOutput
+    region_mask::Vector{AMReX.JliMultiFabAllocated}
+end
+
+# Backwards-compatible 4-parameter constructor (defaults SnapT = typeof(snapshot) & region_mask)
+function CoupledSimulation{Primary, Secondary, S, A}(
+        primary::Primary,
+        secondary::Secondary,
+        region::CouplingRegion{S},
+        config::CouplingConfig,
+        unit_bridge::UnitBridge,
+        sdf_weights::Vector{AMReX.JlMultiFabAllocated},
+        snapshot::SnapT,
+        adapter_state::A,
+        time::Float64,
+        step::Int,
+        timer::TimerOutput,
+        region_mask::Vector{AMReX.JliMultiFabAllocated} = _default_region_mask(primary),
+    ) where {Primary, Secondary, S <: Tuple{Vararg{AbstractGeoShape}}, A, SnapT}
+    return CoupledSimulation{Primary, Secondary, S, A, SnapT}(
+        primary, secondary, region, config, unit_bridge,
+        sdf_weights, snapshot, adapter_state, time, step, timer, region_mask,
+    )
+end
+
+"""
+    coupling_region_mask(sim::CoupledSimulation) -> Vector{AMReX.JliMultiFabAllocated}
+
+Return the per-level `iMultiFab` carrying `Bit.iKineticActive_` / `Bit.iKineticBuffer_`
+flags for `sim` (aliased to `primary.grid.cell_status` in single-edge fluid-primary mode,
+or a coupling-owned `iMultiFab` when the primary solver has no `cell_status` or inside a
+[`MultiRegionCoupledSimulation`](@ref)).
+"""
+@inline function coupling_region_mask(sim::CoupledSimulation)
+    if !isempty(sim.region_mask)
+        return sim.region_mask
+    end
+    return _default_region_mask(sim.primary)
 end
 
 """
@@ -347,7 +412,7 @@ function Base.propertynames(::CoupledSimulation)
     return (
         :primary, :secondary, :fluid, :pic, :region, :pic_shapes, :buffer_width,
         :config, :feedback_alpha, :unit_bridge, :sdf_weights, :snapshot,
-        :adapter_state, :time, :step, :timer,
+        :adapter_state, :time, :step, :timer, :region_mask,
     )
 end
 
@@ -409,7 +474,8 @@ end
 function regrid_coupled!(sim::CoupledSimulation, time::Real = sim.time)
     @timeit sim.timer "regrid_coupled!" begin
         t = Float64(time)
-        regrid!(sim.primary, t)
+        _prepare_regrid_secondary_snapshot!(sim)
+        primary_regrid!(sim.primary, t)
         invalidate_snapshot!(sim.snapshot)
         regrid_secondary!(sim, t)
         empty!(sim.sdf_weights)
@@ -453,26 +519,26 @@ function step!(sim::CoupledSimulation, dt::Real)
         cfg = sim.config
         if cfg.splitting === :strang
             dt_half = 0.5 * dt_f
-            advance!(sim.primary, dt_half)
-            fill_ghost_cells!(sim.primary, sim.primary.time)
+            advance_primary!(sim.primary, dt_half)
+            post_advance_primary!(sim.primary, simulation_time(sim.primary))
             if cfg.time_interp_mhd
-                snapshot_fluid_state!(sim.snapshot, sim.primary)
-                sim.snapshot.t1 = sim.primary.time
+                snapshot_primary_state!(sim.snapshot, sim.primary)
+                set_snapshot_t1!(sim.snapshot, simulation_time(sim.primary))
             end
 
             _advance_kinetic_subcycles!(sim, dt_f)
 
-            advance!(sim.primary, dt_half)
-            fill_ghost_cells!(sim.primary, sim.primary.time)
+            advance_primary!(sim.primary, dt_half)
+            post_advance_primary!(sim.primary, simulation_time(sim.primary))
             invalidate_snapshot!(sim.snapshot)
         else
             if cfg.time_interp_mhd
-                snapshot_fluid_state!(sim.snapshot, sim.primary)
+                snapshot_primary_state!(sim.snapshot, sim.primary)
             end
-            advance!(sim.primary, dt_f)
-            fill_ghost_cells!(sim.primary, sim.primary.time)
+            advance_primary!(sim.primary, dt_f)
+            post_advance_primary!(sim.primary, simulation_time(sim.primary))
             if cfg.time_interp_mhd
-                sim.snapshot.t1 = sim.primary.time
+                set_snapshot_t1!(sim.snapshot, simulation_time(sim.primary))
             end
 
             _advance_kinetic_subcycles!(sim, dt_f)

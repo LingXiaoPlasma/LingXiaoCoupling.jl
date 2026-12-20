@@ -1431,6 +1431,7 @@ end
             end
 
             include("test_stage1_fixes.jl")
+            include("test_stage2_core.jl")
         end
     finally
         GC.gc()

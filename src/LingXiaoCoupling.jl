@@ -10,7 +10,7 @@ module LingXiaoCoupling
 using AMReX: AMReX, cell_center, n_levels
 using LingXiaoBase: AbstractAMReXGrid, AbstractCoupledSimulation, AbstractGeoShape,
     AbstractPlasmaUnits, AbstractRegionDetector, AbstractUnitSystem, Bit, BoxShape,
-    DynamicRegionShape, HermiteUnits, HybridUnits, LingXiaoBase, MhdUnits, NormalizedUnits,
+    DynamicRegionShape, LingXiaoBase, MhdUnits, NormalizedUnits,
     PhysicalUnits, amr_core, grid, mark_region_bits!, ndim_spatial, rebuild_status_masks!,
     set_boxes!, signed_distance, simulation_time, sync_region_bits!
 import LingXiaoBase: couple!, primary_solver, regrid_coupled!, secondary_solver, step!
@@ -20,8 +20,8 @@ using LingXiaoFluid: LingXiaoFluid, AbstractEquation, AbstractSingleFluidMhd, BC
     OuterBCType, SixMomentEq, SixMomentPhysics, TenMomentEq, TenMomentPhysics,
     advance!, average_down!, eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iEx, iEy, iEz,
     iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar, iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy,
-    iFluidPyz, iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nface_comp,
-    nfluid, nflux, nspecies, nvar, regrid!, use_aniso, use_b, use_pe
+    iFluidPyz, iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0,
+    nfluid, nspecies, regrid!, use_aniso, use_b, use_pe
 import LingXiaoFluid: extract_pic_coupling_state!, inject_pic_feedback!, mark_pic_region!
 using LingXiaoIO: LingXiaoIO
 using LingXiaoPIC: LingXiaoPIC, BC_CONDUCTING, BC_INFLOW as PIC_BC_INFLOW, BC_OUTFLOW,
@@ -77,7 +77,7 @@ function CoupledMhdHermiteSimulation end
 
 export AbstractSharedGridCoupling, CouplingRegion, CouplingConfig, UnitBridge, CoupledSimulation
 export identity_unit_bridge, build_unit_bridge
-export primary_solver, secondary_solver, coupling_region, unit_bridge, coupling_config
+export primary_solver, secondary_solver, coupling_region, coupling_region_mask, unit_bridge, coupling_config
 export shared_amr, verify_shared_grid, active_coupling_levels
 export mark_coupling_region!, compute_sdf_weights!, couple!, regrid_coupled!
 export sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, compute_kinetic_dt

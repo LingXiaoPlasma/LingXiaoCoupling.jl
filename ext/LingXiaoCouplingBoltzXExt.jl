@@ -17,14 +17,14 @@ import LingXiaoCoupling: CoupledMhdBoltzXSimulation, CoupledSimulation, Coupling
     _prepare_regrid_secondary_snapshot!, _save_secondary_checkpoint!, _tag_new_cells_bit!,
     _update_pic_dynamic_delta!,
     active_coupling_levels, advance_kinetic_substep!,
-    build_unit_bridge, compute_kinetic_dt, dg_gll_to_fv, invalidate_snapshot!,
-    mark_coupling_region!, regrid_coupled!, regrid_secondary!,
+    build_unit_bridge, compute_kinetic_dt, dg_gll_to_fv,
+    mark_coupling_region!, regrid_secondary!,
     sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, sync_kinetic_to_fluid!,
     validate_coupling_config, verify_shared_grid
 using LingXiaoFluid: AbstractSingleFluidMhd, FluidSolver, MhdMultiSpeciesEq, MultiIonEq, average_down!,
     eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz,
     iFluidP, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nfluid, nspecies,
-    regrid!, use_aniso, use_pe
+    use_aniso, use_pe
 using TimerOutputs: TimerOutput, @timeit
 
 mutable struct MhdBoltzXAdapterState
@@ -1358,23 +1358,6 @@ function _prepare_regrid_secondary_snapshot!(
         state.has_regrid_snap = false
     end
     return nothing
-end
-
-function regrid_coupled!(
-        sim::CoupledSimulation{<:FluidSolver, <:BoltzXSimulation},
-        time::Real = sim.time,
-    )
-    @timeit sim.timer "regrid_coupled!" begin
-        t = Float64(time)
-        _prepare_regrid_secondary_snapshot!(sim)
-
-        regrid!(sim.primary, t)
-        invalidate_snapshot!(sim.snapshot)
-        regrid_secondary!(sim, t)
-        empty!(sim.sdf_weights)
-        _ensure_sdf_weights!(sim.sdf_weights, sim.primary.grid, sim.region)
-    end
-    return sim
 end
 
 function regrid_secondary!(

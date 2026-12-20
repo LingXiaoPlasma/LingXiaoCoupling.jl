@@ -2,8 +2,7 @@
     UnitBridge
 
 Zero-allocation `isbits` container of scalar conversion factors mapping quantities from a
-primary solver (`LingXiaoFluid`) to a secondary kinetic solver (`LingXiaoPIC`,
-`LingXiaoBoltzX`, `LingXiaoHermite`) and back (`inv_*`).
+primary solver to a secondary solver and back (`inv_*`).
 
 All fields convert `value_secondary = s_X * value_primary` and
 `value_primary = inv_X * value_secondary`.
@@ -63,105 +62,110 @@ Return the identity `UnitBridge` where all conversion ratios equal `1.0`.
     )
 end
 
+@inline function _compose_bridge(b1::UnitBridge, b2::UnitBridge)
+    return UnitBridge(;
+        s_t = b1.s_t * b2.s_t,
+        s_rho = b1.s_rho * b2.s_rho,
+        s_v = b1.s_v * b2.s_v,
+        s_P = b1.s_P * b2.s_P,
+        s_B = b1.s_B * b2.s_B,
+        s_E = b1.s_E * b2.s_E,
+        s_J = b1.s_J * b2.s_J,
+    )
+end
+
+@inline function _is_moment_maxwell_phys(phys)::Bool
+    return phys isa Union{FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics}
+end
+
 """
-    build_unit_bridge(u_primary, u_secondary; primary_phys=nothing, secondary_kind=:pic,
+    build_unit_bridge(u_primary, u_secondary; primary_kind=:fluid, secondary_kind=:pic,
+                      primary_phys=nothing, secondary_phys=nothing,
                       wpe_wce=1.0, mass_ratio=1836.15267343, rho_includes_electrons=false) -> UnitBridge
 
 Construct an exact [`UnitBridge`](@ref) between `u_primary` and `u_secondary`:
-- `(MhdUnits, PhysicalUnits)`: exact ratio `u_p.X0 / u_s.X0` (requires matching `L0`).
-- `(MhdUnits, HybridUnits)`: exact ratio `u_p.X0 / u_s.X0`.
-- `(MhdUnits, HermiteUnits)`: exact ratio `u_p.X0 / u_s.X0` (requires matching `L0`).
+- Any two physical unit systems (`MhdUnits`, `PhysicalUnits`, `HybridUnits`, `HermiteUnits`):
+  exact ratio `unit_scale(u_p, kind) / unit_scale(u_s, kind)` with uniform `L0` compatibility check.
 - `(NormalizedUnits, NormalizedUnits)`:
+  - `primary_kind === :fluid`, `secondary_kind === :fluid`: exact conversion accounting for
+    `c_light` whenever either solver is `Five/Six/TenMomentPhysics`.
   - `secondary_kind === :pic` with single-fluid MHD: `s_B = s_E = √(4π)`, `s_J = 1/√(4π)`.
-  - `secondary_kind === :pic` with `FiveMomentPhysics`/`SixMomentPhysics`/`TenMomentPhysics`
-    (`c_light = c_F`): `s_t = c_F, s_v = 1/c_F, s_P = 1/c_F^2, s_B = √(4π)/c_F, s_E = √(4π)/c_F^2`.
-  - `secondary_kind === :boltzx`: identity bridge (`1.0`).
-  - `secondary_kind === :hermite`: electron-inertial Alfvénic bridge parameterized by `wpe_wce` and `mass_ratio`.
+  - `secondary_kind === :pic` with `Five/Six/TenMomentPhysics` (`c_light = c_F`):
+    `s_t = c_F, s_v = 1/c_F, s_P = 1/c_F^2, s_B = √(4π)/c_F, s_E = √(4π)/c_F^2`.
+  - `secondary_kind === :boltzx` (from `:fluid`): identity bridge (`1.0`).
+  - `secondary_kind === :hermite`: electron-inertial Alfvénic bridge parameterized by
+    `wpe_wce` and `mass_ratio` (also composed with `c_light` when `primary_phys` is a
+    `Five/Six/TenMomentPhysics` solver).
+  - Kinetic-to-kinetic pairs (`:pic ↔ :pic`, `:boltzx ↔ :pic`, `:boltzx ↔ :hermite`) are exact
+    and symmetric (`inv`).
 """
-function build_unit_bridge(
-        u_p::MhdUnits,
-        u_s::PhysicalUnits;
-        primary_phys = nothing,
-        secondary_kind::Symbol = :pic,
-        wpe_wce::Real = 1.0,
-        mass_ratio::Real = 1836.15267343,
-        rho_includes_electrons::Bool = false,
-    )
-    isapprox(u_p.L0, u_s.L0; rtol = 1.0e-6) || throw(
-        ArgumentError(
-            "Shared-grid coupling requires matching code length units L0: " *
-                "got primary L0=$(u_p.L0) m vs secondary L0=$(u_s.L0) m."
-        )
-    )
-    return UnitBridge(;
-        s_t = u_p.T0 / u_s.T0,
-        s_rho = u_p.rho0 / u_s.rho0,
-        s_v = u_p.U0 / u_s.U0,
-        s_P = u_p.P0 / u_s.P0,
-        s_B = u_p.B0 / u_s.B0,
-        s_E = u_p.E0 / u_s.E0,
-        s_J = u_p.J0 / u_s.J0,
-    )
-end
-
-function build_unit_bridge(
-        u_p::MhdUnits,
-        u_s::HybridUnits;
-        primary_phys = nothing,
-        secondary_kind::Symbol = :boltzx,
-        wpe_wce::Real = 1.0,
-        mass_ratio::Real = 1836.15267343,
-        rho_includes_electrons::Bool = false,
-    )
-    return UnitBridge(;
-        s_t = u_p.T0 * Float64(u_s.Omega_ci),
-        s_rho = u_p.rho0 / Float64(u_s.n0 * u_s.m_i),
-        s_v = u_p.U0 / Float64(u_s.vA),
-        s_P = u_p.P0 / Float64(u_s.P0),
-        s_B = u_p.B0 / Float64(u_s.B0),
-        s_E = u_p.E0 / Float64(u_s.E0),
-        s_J = u_p.J0 / Float64(u_s.J0),
-    )
-end
-
-function build_unit_bridge(
-        u_p::MhdUnits,
-        u_s::HermiteUnits;
-        primary_phys = nothing,
-        secondary_kind::Symbol = :hermite,
-        wpe_wce::Real = 1.0,
-        mass_ratio::Real = 1836.15267343,
-        rho_includes_electrons::Bool = false,
-    )
-    isapprox(u_p.L0, u_s.L0; rtol = 1.0e-6) || throw(
-        ArgumentError(
-            "Shared-grid MHD-Hermite coupling requires matching L0 = d_e: " *
-                "got primary L0=$(u_p.L0) m vs secondary L0=$(u_s.L0) m."
-        )
-    )
-    return UnitBridge(;
-        s_t = u_p.T0 / u_s.T0,
-        s_rho = u_p.rho0 / u_s.rho0,
-        s_v = u_p.U0 / u_s.U0,
-        s_P = u_p.P0 / u_s.P0,
-        s_B = u_p.B0 / u_s.B0,
-        s_E = u_p.E0 / u_s.E0,
-        s_J = u_p.J0 / u_s.J0,
-    )
-end
-
 function build_unit_bridge(
         ::NormalizedUnits,
         ::NormalizedUnits;
-        primary_phys = nothing,
+        primary_kind::Symbol = :fluid,
         secondary_kind::Symbol = :pic,
+        primary_phys = nothing,
+        secondary_phys = nothing,
         wpe_wce::Real = 1.0,
         mass_ratio::Real = 1836.15267343,
         rho_includes_electrons::Bool = false,
     )
+    sqrt4pi = sqrt(4.0 * π)
+
+    # Fluid <-> Fluid
+    if primary_kind === :fluid && secondary_kind === :fluid
+        p_mm = _is_moment_maxwell_phys(primary_phys)
+        s_mm = _is_moment_maxwell_phys(secondary_phys)
+        if !p_mm && !s_mm
+            return identity_unit_bridge()
+        elseif p_mm && s_mm
+            c_ratio = Float64(primary_phys.c_light) / Float64(secondary_phys.c_light)
+            inv_cr = inv(c_ratio)
+            inv_cr2 = inv_cr * inv_cr
+            return UnitBridge(;
+                s_t = c_ratio, s_rho = 1.0, s_v = inv_cr, s_P = inv_cr2,
+                s_B = inv_cr, s_E = inv_cr2, s_J = inv_cr,
+            )
+        elseif !p_mm && s_mm
+            # Standard MHD (c_norm=vA=1) -> Moment-Maxwell (c_code = c_F)
+            return identity_unit_bridge()
+        else
+            return identity_unit_bridge()
+        end
+    end
+
+    # Kinetic <-> Kinetic
+    if primary_kind === :pic && secondary_kind === :pic
+        return identity_unit_bridge()
+    elseif primary_kind === :boltzx && secondary_kind === :pic
+        return UnitBridge(;
+            s_t = 1.0, s_rho = 1.0, s_v = 1.0, s_P = 1.0,
+            s_B = sqrt4pi, s_E = sqrt4pi, s_J = inv(sqrt4pi),
+        )
+    elseif primary_kind === :pic && secondary_kind === :boltzx
+        return inv(build_unit_bridge(
+            NormalizedUnits(), NormalizedUnits();
+            primary_kind = :boltzx, secondary_kind = :pic,
+        ))
+    elseif primary_kind === :boltzx && secondary_kind === :hermite
+        return build_unit_bridge(
+            NormalizedUnits(), NormalizedUnits();
+            primary_kind = :fluid, secondary_kind = :hermite,
+            wpe_wce = wpe_wce, mass_ratio = mass_ratio,
+            rho_includes_electrons = rho_includes_electrons,
+        )
+    elseif primary_kind === :hermite && secondary_kind === :boltzx
+        return inv(build_unit_bridge(
+            NormalizedUnits(), NormalizedUnits();
+            primary_kind = :boltzx, secondary_kind = :hermite,
+            wpe_wce = wpe_wce, mass_ratio = mass_ratio,
+            rho_includes_electrons = rho_includes_electrons,
+        ))
+    end
+
+    # Fluid / default -> secondary
     if secondary_kind === :pic
-        sqrt4pi = sqrt(4.0 * π)
-        if primary_phys isa Union{FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics}
+        if _is_moment_maxwell_phys(primary_phys)
             c_F = Float64(primary_phys.c_light)
             inv_c = inv(c_F)
             inv_c2 = inv_c * inv_c
@@ -191,6 +195,20 @@ function build_unit_bridge(
         om = Float64(wpe_wce)
         mu = Float64(mass_ratio)
         (om > 0 && mu > 0) || throw(ArgumentError("wpe_wce and mass_ratio must be positive"))
+        if _is_moment_maxwell_phys(primary_phys)
+            c_F = Float64(primary_phys.c_light)
+            inv_c = inv(c_F)
+            inv_c2 = inv_c * inv_c
+            return UnitBridge(;
+                s_t = c_F,
+                s_rho = 1.0,
+                s_v = inv_c,
+                s_P = inv_c2,
+                s_B = inv_c,
+                s_E = inv_c2,
+                s_J = inv_c,
+            )
+        end
         inv_om = inv(om)
         inv_om_smu = inv(om * sqrt(mu))
         return UnitBridge(;
@@ -209,12 +227,38 @@ end
 function build_unit_bridge(
         u_p::AbstractPlasmaUnits,
         u_s::AbstractPlasmaUnits;
-        kwargs...,
+        primary_kind::Symbol = :fluid,
+        secondary_kind::Symbol = :pic,
+        primary_phys = nothing,
+        secondary_phys = nothing,
+        wpe_wce::Real = 1.0,
+        mass_ratio::Real = 1836.15267343,
+        rho_includes_electrons::Bool = false,
     )
-    throw(
-        ArgumentError(
-            "Incompatible unit systems for shared-grid coupling: $(typeof(u_p)) vs $(typeof(u_s)). " *
-                "Both solvers must use physical units with matching L0 or both use NormalizedUnits."
+    _ = primary_kind, secondary_kind, primary_phys, secondary_phys, wpe_wce, mass_ratio, rho_includes_electrons
+    if u_p isa NormalizedUnits || u_s isa NormalizedUnits
+        throw(
+            ArgumentError(
+                "Incompatible unit systems for shared-grid coupling: $(typeof(u_p)) vs $(typeof(u_s)). " *
+                    "Both solvers must use physical units with matching L0 or both use NormalizedUnits."
+            )
         )
+    end
+    L_p = LingXiaoBase.unit_scale(u_p, :length)
+    L_s = LingXiaoBase.unit_scale(u_s, :length)
+    isapprox(L_p, L_s; rtol = 1.0e-6) || throw(
+        ArgumentError(
+            "Shared-grid coupling requires matching code length units L0: " *
+                "got primary L0=$(L_p) m vs secondary L0=$(L_s) m."
+        )
+    )
+    return UnitBridge(;
+        s_t = LingXiaoBase.unit_scale(u_p, :time) / LingXiaoBase.unit_scale(u_s, :time),
+        s_rho = LingXiaoBase.unit_scale(u_p, :mass_density) / LingXiaoBase.unit_scale(u_s, :mass_density),
+        s_v = LingXiaoBase.unit_scale(u_p, :velocity) / LingXiaoBase.unit_scale(u_s, :velocity),
+        s_P = LingXiaoBase.unit_scale(u_p, :pressure) / LingXiaoBase.unit_scale(u_s, :pressure),
+        s_B = LingXiaoBase.unit_scale(u_p, :magnetic_field) / LingXiaoBase.unit_scale(u_s, :magnetic_field),
+        s_E = LingXiaoBase.unit_scale(u_p, :electric_field) / LingXiaoBase.unit_scale(u_s, :electric_field),
+        s_J = LingXiaoBase.unit_scale(u_p, :current_density) / LingXiaoBase.unit_scale(u_s, :current_density),
     )
 end

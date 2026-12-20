@@ -1091,46 +1091,8 @@ function compute_load_imbalance(
     return (imbalance = imb, min_load = min_l, max_load = max_l, mean_load = mean_l, rank_load = rank_load)
 end
 
-function _migrate_fluid_after_dmap!(
-        fluid::FluidSolver{Eq},
-        old_new::Vector{AMReX.JlMultiFabAllocated},
-        old_old::Vector{AMReX.JlMultiFabAllocated},
-    ) where {Eq}
-    fgrid = fluid.grid
-    nlev = n_levels(fgrid)
-    nv = nvar(Eq)
-    nfc = nface_comp(fluid.phys)
-    ng = fgrid.config.n_ghost
-
-    AMReX.invalidate_scratch_pool!(fluid.scratch_pool)
-    rebuild_status_masks!(fgrid)
-
-    new_state = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
-    new_old = Vector{AMReX.JlMultiFabAllocated}(undef, nlev)
-    new_fluxes = Vector{NTuple{3, AMReX.JlMultiFabAllocated}}(undef, nlev)
-    new_regs = AMReX.JlYAFluxRegisterAllocated[]
-
-    for lev in 0:(nlev - 1)
-        new_state[lev + 1] = AMReX.allocate_cell_mf(fgrid, lev, nv, ng)
-        new_old[lev + 1] = AMReX.allocate_cell_mf(fgrid, lev, nv, ng)
-        new_fluxes[lev + 1] = (
-            AMReX.allocate_face_mf(fgrid, lev, 1, nfc, 0),
-            AMReX.allocate_face_mf(fgrid, lev, 2, nfc, 0),
-            AMReX.allocate_face_mf(fgrid, lev, 3, nfc, 0),
-        )
-        geom = AMReX.geometry(fgrid, lev)
-        AMReX.parallel_copy!(new_state[lev + 1], old_new[lev + 1], geom; snghost = 0, dnghost = 0)
-        AMReX.parallel_copy!(new_old[lev + 1], old_old[lev + 1], geom; snghost = 0, dnghost = 0)
-    end
-    for lev in 1:(nlev - 1)
-        push!(new_regs, AMReX.YAFluxRegister(fgrid.amr, lev, nflux(Eq)))
-    end
-
-    fluid.state_new = new_state
-    fluid.state_old = new_old
-    fluid.fluxes = new_fluxes
-    fluid.flux_regs = new_regs
-    fill_ghost_cells!(fluid, fluid.time)
+function _migrate_fluid_after_dmap!(fluid::FluidSolver, snap)
+    LingXiaoFluid.reallocate_and_restore_after_regrid!(fluid, snap, fluid.time; migrate_only = true)
     return fluid
 end
 
@@ -1166,8 +1128,7 @@ function rebalance_coupled!(
         nlev = n_levels(fgrid)
 
         _prepare_regrid_secondary_snapshot!(sim)
-        old_new = copy(fluid.state_new)
-        old_old = copy(fluid.state_old)
+        fluid_snap = LingXiaoFluid.snapshot_for_regrid(fluid)
 
         for lev in 0:(nlev - 1)
             costs = compute_box_costs(sim, lev, weights)
@@ -1178,7 +1139,7 @@ function rebalance_coupled!(
             AMReX.set_dmap!(amr, Int32(lev), new_dm)
         end
 
-        _migrate_fluid_after_dmap!(fluid, old_new, old_old)
+        _migrate_fluid_after_dmap!(fluid, fluid_snap)
         invalidate_snapshot!(sim.snapshot)
         regrid_secondary!(sim, sim.time)
 

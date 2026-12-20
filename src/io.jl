@@ -5,6 +5,14 @@
 _coupled_type_tag(::CoupledMhdPicSimulation) = "CoupledMhdPicSimulation"
 _coupled_type_tag(::CoupledSimulation) = "CoupledSimulation"
 
+function _save_primary_checkpoint!(primary::FluidSolver, dir::AbstractString)
+    return LingXiaoFluid.save_checkpoint!(primary, dir)
+end
+
+function _load_primary_checkpoint!(primary::FluidSolver, dir::AbstractString)
+    return LingXiaoFluid.load_checkpoint!(primary, dir)
+end
+
 function _save_secondary_checkpoint!(secondary::Union{HybridSimulation, ImplicitPICSimulation, ExplicitPICSimulation}, dir::AbstractString)
     return LingXiaoPIC.save_checkpoint!(secondary, dir)
 end
@@ -129,7 +137,7 @@ Save a rank-independent coupled restart checkpoint into `dir`:
 function save_checkpoint!(sim::AbstractCoupledSimulation, dir::AbstractString)::String
     d = String(dir)
     mkpath(d)
-    LingXiaoFluid.save_checkpoint!(primary_solver(sim), joinpath(d, "fluid"))
+    _save_primary_checkpoint!(primary_solver(sim), joinpath(d, "fluid"))
     _save_secondary_checkpoint!(secondary_solver(sim), joinpath(d, "kinetic"))
 
     if AMReX.parallel_ioprocessor()
@@ -180,7 +188,7 @@ function load_checkpoint!(sim::AbstractCoupledSimulation, dir::AbstractString)
         ArgumentError("Checkpoint coupling_type=$got_tag does not match $expected_tag"),
     )
 
-    LingXiaoFluid.load_checkpoint!(primary_solver(sim), joinpath(d, "fluid"))
+    _load_primary_checkpoint!(primary_solver(sim), joinpath(d, "fluid"))
     _load_secondary_checkpoint!(secondary_solver(sim), joinpath(d, "kinetic"))
     if haskey(meta, "dynamic_boxes")
         _restore_dynamic_boxes!(coupling_region(sim), meta["dynamic_boxes"])
