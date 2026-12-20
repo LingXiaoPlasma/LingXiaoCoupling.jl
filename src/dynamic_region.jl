@@ -628,14 +628,14 @@ function _sync_newly_activated_hybrid_fields!(
         src = fluid.state_new[lev + 1]
         cs = pic.grid.cell_status[lev + 1]
         cB = pic.center_B[lev + 1]
-        cPe = pic.center_Pe_state[lev + 1]
+        cPe = use_pe_eq ? pic.center_Pe_state[lev + 1] : cB
         pb0 = has_pb0 ? pic.b0.center_B0[lev + 1] : cB
         plo = AMReX.prob_lo(fluid.grid, lev)
         dx = AMReX.cell_size(fluid.grid, lev)
         AMReX.each_fab(cB) do mfi, vbx, b_arr
             u_arr = AMReX.array4(src, mfi)
             cs_arr = AMReX.iarray4(cs, mfi)
-            pe_arr = AMReX.array4(cPe, mfi)
+            pe_arr = use_pe_eq ? AMReX.array4(cPe, mfi) : b_arr
             b0_arr = AMReX.array4(pb0, mfi)
             rx, ry, rz = AMReX.bounds(vbx)
             @inbounds for k in rz, j in ry, i in rx

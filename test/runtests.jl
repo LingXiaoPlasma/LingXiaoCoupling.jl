@@ -1,6 +1,7 @@
 using AMReX: AMReX
 using Exosphere: CartesianNeutralGrid, GriddedNeutralField, Photoionization, TwoWayCoupling
 using IonosphereElectrodynamics: IonosphereConfig, IonosphereSolver, UniformConductance
+using Krylov: Krylov
 using LingXiaoBase: AbstractGeoShape, AbstractRegionDetector, Bit, BoxShape, DynamicRegionShape,
     HermiteUnits, HybridUnits, MhdUnits, NormalizedUnits, PhysicalUnits, SphereShape, contains_point,
     gll_basis, grid, simulation_step, simulation_time, units

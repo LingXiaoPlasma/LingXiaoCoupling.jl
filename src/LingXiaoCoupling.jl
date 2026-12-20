@@ -8,9 +8,6 @@ multi-fluid) with `LingXiaoPIC` (Hybrid-PIC, Implicit Full-PIC, Explicit Full-PI
 module LingXiaoCoupling
 
 using AMReX: AMReX, cell_center, n_levels
-using Exosphere: Exosphere
-using IonosphereElectrodynamics: AbstractIonosphereFieldModel, DipoleFieldModel, IonosphereSolver,
-    eval_B0, solve_ionosphere!
 using LingXiaoBase: AbstractAMReXGrid, AbstractCoupledSimulation, AbstractGeoShape,
     AbstractPlasmaUnits, AbstractRegionDetector, AbstractUnitSystem, Bit, BoxShape,
     DynamicRegionShape, HermiteUnits, HybridUnits, LingXiaoBase, MhdUnits, NormalizedUnits,
@@ -19,23 +16,22 @@ using LingXiaoBase: AbstractAMReXGrid, AbstractCoupledSimulation, AbstractGeoSha
 import LingXiaoBase: couple!, primary_solver, regrid_coupled!, secondary_solver, step!
 using LingXiaoFluid: LingXiaoFluid, AbstractEquation, AbstractSingleFluidMhd, BCConfig, BC_FIXED, BC_FLOAT,
     BC_INFLOW, BC_PERIODIC, BC_REFLECT, BC_VARY, FiveMomentEq, FiveMomentPhysics, FluidGrid,
-    FluidSolver, HlldFlux, Mc3Limiter, McLimiter, MhdEq, MhdPhysics, MinmodLimiter, MultiIonEq,
-    OuterBCType, RusanovFlux, SixMomentEq, SixMomentPhysics, TenMomentEq, TenMomentPhysics,
+    FluidSolver, MhdEq, MhdPhysics, MultiIonEq,
+    OuterBCType, SixMomentEq, SixMomentPhysics, TenMomentEq, TenMomentPhysics,
     advance!, average_down!, eval_b0, fill_ghost_cells!, has_b0, iBx, iBy, iBz, iEx, iEy, iEz,
     iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidPpar, iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy,
     iFluidPyz, iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, nface_comp,
     nfluid, nflux, nvar, regrid!, use_aniso, use_b, use_pe
-import LingXiaoFluid: FluidExosphereSource, FluidIonosphereCoupler, apply_exosphere_sources!,
-    extract_pic_coupling_state!, inject_pic_feedback!, mark_pic_region!
+import LingXiaoFluid: extract_pic_coupling_state!, inject_pic_feedback!, mark_pic_region!
 using LingXiaoIO: LingXiaoIO
 using LingXiaoPIC: LingXiaoPIC, BC_CONDUCTING, BC_INFLOW as PIC_BC_INFLOW, BC_OUTFLOW,
     BC_PERIODIC as PIC_BC_PERIODIC, BC_FIXED as PIC_BC_FIXED, BODY_IONOSPHERE, BODY_LINETIED,
     BODY_NONE, DipoleB0, ExplicitPICSimulation, ExplicitSolverConfig, FieldBCConfig, FieldBCType,
     GridConfig, HybridSimulation, HybridSolverConfig, ImplicitPICSimulation, ImplicitSolverConfig,
-    IntrinsicBField, PBC_OPEN, PBC_PERIODIC, PBC_REFLECT, PICGrid, PICIonosphereCoupler,
-    ParticleBCConfig, ParticleBCType, ReactionSet, SpeciesConfig, allocate_cell_mf,
+    IntrinsicBField, PBC_OPEN, PBC_PERIODIC, PBC_REFLECT, PICGrid,
+    ParticleBCConfig, ParticleBCType, SpeciesConfig, allocate_cell_mf,
     allocate_node_mf, apply_center_B_bc!, apply_fake2d_k_clamp!, apply_node_B_bc!,
-    apply_node_E_bc!, apply_pe_zero_gradient_bc!, apply_reactions!, assemble_ohm_E!,
+    apply_node_E_bc!, apply_pe_zero_gradient_bc!, assemble_ohm_E!,
     average_center_to_node!, calc_hybrid_dt_and_subcycle, calc_implicit_dt, compute_ambipolar_E!,
     eval_b0 as eval_pic_b0, explicit_cfl_dt, iMx_, iMy_, iMz_, iPxx_, iPxy_, iPxz_, iPyy_, iPyz_,
     iPzz_, iRho_, init_electron_pressure!, init_particles_maxwellian!, mark_node_region_bits!,
@@ -102,20 +98,18 @@ export step!, save_checkpoint!, load_checkpoint!, get_timer, reset_timer!, print
         _ = CouplingConfig()
         _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); secondary_kind = :pic)
         PhysT = typeof(MhdPhysics(MhdEq))
-        for LimT in (MinmodLimiter, McLimiter, Mc3Limiter), FlxT in (HlldFlux, RusanovFlux)
-            FS = FluidSolver{MhdEq, LimT, FlxT, PhysT, NormalizedUnits, Nothing}
-            for ST in (Tuple{},)
-                SimT = CoupledMhdPicSimulation{MhdEq, FS, HybridSimulation, ST}
-                precompile(CoupledMhdPicSimulation, (FS, Vector{SpeciesConfig}))
-                precompile(Core.kwcall, (NamedTuple{(:pic_shapes,), Tuple{Tuple{}}}, Type{CoupledMhdPicSimulation}, FS, Vector{SpeciesConfig}))
-                precompile(mark_pic_region!, (SimT,))
-                precompile(extract_pic_coupling_state!, (SimT, Int))
-                precompile(inject_pic_feedback!, (SimT, Int))
-                precompile(sync_fluid_to_pic!, (SimT,))
-                precompile(sync_pic_to_fluid!, (SimT,))
-                precompile(couple!, (SimT, Symbol))
-                precompile(step!, (SimT, Float64))
-            end
+        FS = FluidSolver{MhdEq, PhysT}
+        for ST in (Tuple{},)
+            SimT = CoupledMhdPicSimulation{MhdEq, FS, HybridSimulation, ST}
+            precompile(CoupledMhdPicSimulation, (FS, Vector{SpeciesConfig}))
+            precompile(Core.kwcall, (NamedTuple{(:pic_shapes,), Tuple{Tuple{}}}, Type{CoupledMhdPicSimulation}, FS, Vector{SpeciesConfig}))
+            precompile(mark_pic_region!, (SimT,))
+            precompile(extract_pic_coupling_state!, (SimT, Int))
+            precompile(inject_pic_feedback!, (SimT, Int))
+            precompile(sync_fluid_to_pic!, (SimT,))
+            precompile(sync_pic_to_fluid!, (SimT,))
+            precompile(couple!, (SimT, Symbol))
+            precompile(step!, (SimT, Float64))
         end
     end
 end
