@@ -1,39 +1,3 @@
-"""
-    MhdPicAdapterState
-
-Preallocated per-level scratch `MultiFab`s used by the MHD ↔ PIC coupling adapter for
-coupling buffers (`coupling_B`, `coupling_moments`), buffer particle replenishment
-(`seed_rho`, `seed_u`, `seed_uth`), and regrid field preservation.
-"""
-mutable struct MhdPicAdapterState
-    coupling_B::Vector{AMReX.JlMultiFabAllocated}
-    coupling_moments::Vector{AMReX.JlMultiFabAllocated}
-    seed_rho::Vector{AMReX.JlMultiFabAllocated}
-    seed_u::Vector{AMReX.JlMultiFabAllocated}
-    seed_uth::Vector{AMReX.JlMultiFabAllocated}
-    species_to_fluid::Vector{Int}
-end
-
-function MhdPicAdapterState()
-    return MhdPicAdapterState(
-        AMReX.JlMultiFabAllocated[],
-        AMReX.JlMultiFabAllocated[],
-        AMReX.JlMultiFabAllocated[],
-        AMReX.JlMultiFabAllocated[],
-        AMReX.JlMultiFabAllocated[],
-        Int[],
-    )
-end
-
-function MhdPicAdapterState(
-        cb::Vector{AMReX.JlMultiFabAllocated},
-        cm::Vector{AMReX.JlMultiFabAllocated},
-        sr::Vector{AMReX.JlMultiFabAllocated},
-        su::Vector{AMReX.JlMultiFabAllocated},
-        suth::Vector{AMReX.JlMultiFabAllocated},
-    )
-    return MhdPicAdapterState(cb, cm, sr, su, suth, Int[])
-end
 
 function _ensure_coupling_buffers!(state::MhdPicAdapterState, pgrid::PICGrid, nlev::Int)
     if length(state.coupling_B) != nlev
@@ -93,15 +57,6 @@ function _inherit_pic_part_bc(bc::BCConfig, grid::FluidGrid)::ParticleBCConfig
     return ParticleBCConfig(; lo = lo, hi = hi, absorb_at_body = true)
 end
 
-struct ScaledMagneticField{F <: LingXiaoFluid.AbstractMagneticField} <: LingXiaoFluid.AbstractMagneticField
-    field::F
-    scale::Float64
-end
-
-@inline function (s::ScaledMagneticField)(x::Real, y::Real, z::Real)
-    b = s.field(Float64(x), Float64(y), Float64(z))
-    return (Float64(b[1]) * s.scale, Float64(b[2]) * s.scale, Float64(b[3]) * s.scale)
-end
 
 function _inherit_pic_b0(phys, bridge::UnitBridge)
     has_b0(phys) || return nothing
@@ -121,62 +76,6 @@ end
 # CoupledMhdPicSimulation (Backwards-Compatible Wrapper Sharing Hybrid Kernels)
 # ------------------------------------------------------------------------------
 
-"""
-    CoupledMhdPicSimulation{Eq<:AbstractEquation, FS<:FluidSolver{Eq}, PS, S<:Tuple} <: AbstractSharedGridCoupling
-
-Shared-`AMReX.AmrCore` coupled fluid + Hybrid-PIC simulation holding a `FluidSolver`
-and a `HybridSimulation` on the identical underlying C++ `AMReX.AmrCore` mesh hierarchy.
-"""
-mutable struct CoupledMhdPicSimulation{
-        Eq <: AbstractEquation,
-        FS <: FluidSolver{Eq},
-        PS,
-        S <: Tuple{Vararg{AbstractGeoShape}},
-    } <: AbstractSharedGridCoupling
-    const fluid::FS
-    const pic::PS
-    const region::CouplingRegion{S}
-    const config::CouplingConfig
-    const unit_bridge::UnitBridge
-    sdf_weights::Vector{AMReX.JlMultiFabAllocated}
-    const snapshot::MhdTimeSnapshot
-    const adapter_state::MhdPicAdapterState
-    time::Float64
-    step::Int
-    const timer::TimerOutput
-end
-
-Base.@constprop :aggressive @inline function Base.getproperty(
-        sim::CoupledMhdPicSimulation, sym::Symbol,
-    )
-    if sym === :pic_shapes
-        return getfield(sim, :region).shapes
-    elseif sym === :buffer_width
-        return getfield(sim, :region).buffer_width
-    elseif sym === :coupling_B
-        return getfield(sim, :adapter_state).coupling_B
-    elseif sym === :coupling_moments
-        return getfield(sim, :adapter_state).coupling_moments
-    elseif sym === :feedback_alpha
-        return getfield(sim, :config).feedback_alpha
-    elseif sym === :primary
-        return getfield(sim, :fluid)
-    elseif sym === :secondary
-        return getfield(sim, :pic)
-    end
-    return getfield(sim, sym)
-end
-
-Base.propertynames(::CoupledMhdPicSimulation) = (
-    :fluid, :pic, :primary, :secondary, :region, :pic_shapes, :buffer_width,
-    :config, :unit_bridge, :sdf_weights, :snapshot, :adapter_state,
-    :coupling_B, :coupling_moments, :feedback_alpha, :time, :step, :timer,
-)
-
-@inline primary_solver(sim::CoupledMhdPicSimulation) = sim.fluid
-@inline secondary_solver(sim::CoupledMhdPicSimulation) = sim.pic
-@inline unit_bridge(sim::CoupledMhdPicSimulation) = sim.unit_bridge
-@inline coupling_config(sim::CoupledMhdPicSimulation) = sim.config
 
 function _build_pic_grid_from_fluid(fgrid::FluidGrid)::PICGrid
     fcfg = fgrid.config
@@ -278,19 +177,19 @@ function CoupledMhdPicSimulation(
         intrinsic_field = b0_cfg,
     )
 
-    state = MhdPicAdapterState(
+    state = MhdPicAdapterState{AMReX.JlMultiFabAllocated}(
         AMReX.JlMultiFabAllocated[], AMReX.JlMultiFabAllocated[],
         AMReX.JlMultiFabAllocated[], AMReX.JlMultiFabAllocated[],
         AMReX.JlMultiFabAllocated[], copy(species_to_fluid),
     )
-    coupled = CoupledMhdPicSimulation{Eq, typeof(fluid), typeof(pic), typeof(reg.shapes)}(
+    coupled = CoupledMhdPicSimulation{Eq, typeof(fluid), typeof(pic), typeof(reg.shapes), Vector{AMReX.JlMultiFabAllocated}, MhdTimeSnapshot{AMReX.JlMultiFabAllocated}, MhdPicAdapterState{AMReX.JlMultiFabAllocated}}(
         fluid,
         pic,
         reg,
         cfg,
         bridge,
         AMReX.JlMultiFabAllocated[],
-        MhdTimeSnapshot(),
+        MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(),
         state,
         fluid.time,
         fluid.step,
@@ -311,26 +210,6 @@ function CoupledMhdPicSimulation(
     return coupled
 end
 
-function _default_pic_physical_units(u::MhdUnits)::PhysicalUnits
-    # Construct PhysicalUnits sharing L0 = u.L0 and c = C_SI (matching LingXiaoBase.PhysicalUnits)
-    L0 = u.L0
-    U0 = 299792458.0
-    T0 = L0 / U0
-    mp_e_ratio = 1.67262192369e-27 / 1.602176634e-19
-    M0 = 1.0e7 * L0 * mp_e_ratio * mp_e_ratio
-    rho0 = M0 / (L0 * L0 * L0)
-    n0 = rho0 / 1.67262192369e-27
-    B0 = sqrt(1.0e-7 * rho0) * U0
-    E0 = U0 * B0
-    P0 = rho0 * U0 * U0
-    Lcgs = 100.0 * L0
-    Ucgs = 100.0 * U0
-    Mcgs = 1000.0 * M0
-    Qcgs = sqrt(Mcgs * Lcgs) * Ucgs
-    Jcgs = Qcgs * Ucgs / (Lcgs * Lcgs * Lcgs)
-    J0 = Jcgs / (1.0e-5 * Ucgs)
-    return PhysicalUnits(L0, U0, T0, M0, rho0, n0, B0, E0, P0, J0, 1.0)
-end
 
 function CoupledSimulation(
         fluid::FluidSolver{Eq},
@@ -350,9 +229,9 @@ function CoupledSimulation(
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, pic.units; primary_phys = fluid.phys, secondary_kind = :pic) :
         unit_bridge
-    sim = CoupledSimulation{typeof(fluid), typeof(pic), typeof(reg.shapes), MhdPicAdapterState}(
+    sim = CoupledSimulation{typeof(fluid), typeof(pic), typeof(reg.shapes), MhdPicAdapterState{AMReX.JlMultiFabAllocated}}(
         fluid, pic, reg, config, bridge,
-        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot(), MhdPicAdapterState(),
+        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), MhdPicAdapterState{AMReX.JlMultiFabAllocated}(),
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
     mark_coupling_region!(
@@ -427,70 +306,6 @@ end
 # Equation-Agnostic Fluid Extractors (Single-Fluid MHD + MultiIon)
 # ------------------------------------------------------------------------------
 
-@inline function _mhd_val(u0, u1, i::Int, j::Int, k::Int, c::Int, t_frac::T, has_snap::Bool)::T where {T <: AbstractFloat}
-    @inbounds return has_snap ? ((one(T) - t_frac) * T(u0[i, j, k, c]) + t_frac * T(u1[i, j, k, c])) : T(u1[i, j, k, c])
-end
-
-@inline function _mhd_bulk_state(
-        u0, u1, i::Int, j::Int, k::Int, t_frac::T, has_snap::Bool, ::Type{Eq},
-    ) where {T <: AbstractFloat, Eq <: AbstractSingleFluidMhd}
-    rho = max(T(1.0e-30), _mhd_val(u0, u1, i, j, k, iRho(Eq), t_frac, has_snap))
-    inv_rho = one(T) / rho
-    ux = _mhd_val(u0, u1, i, j, k, iRhoUx(Eq), t_frac, has_snap) * inv_rho
-    uy = _mhd_val(u0, u1, i, j, k, iRhoUy(Eq), t_frac, has_snap) * inv_rho
-    uz = _mhd_val(u0, u1, i, j, k, iRhoUz(Eq), t_frac, has_snap) * inv_rho
-    bx = _mhd_val(u0, u1, i, j, k, iBx(Eq), t_frac, has_snap)
-    by = _mhd_val(u0, u1, i, j, k, iBy(Eq), t_frac, has_snap)
-    bz = _mhd_val(u0, u1, i, j, k, iBz(Eq), t_frac, has_snap)
-    p = _mhd_val(u0, u1, i, j, k, iP(Eq), t_frac, has_snap)
-    pe = use_pe(Eq) ? _mhd_val(u0, u1, i, j, k, iPe(Eq), t_frac, has_snap) : zero(T)
-    return (rho, ux, uy, uz, bx, by, bz, p, pe)
-end
-
-@inline function _mhd_bulk_state(
-        u0, u1, i::Int, j::Int, k::Int, t_frac::T, has_snap::Bool, ::Type{MultiIonEq{NF, UsePe}},
-    ) where {T <: AbstractFloat, NF, UsePe}
-    Eq = MultiIonEq{NF, UsePe}
-    z0 = zero(T)
-    rho = z0
-    mx = z0
-    my = z0
-    mz = z0
-    p_tot = z0
-    for f in 1:NF
-        rf = max(z0, _mhd_val(u0, u1, i, j, k, iFluidRho(Eq, f), t_frac, has_snap))
-        rho += rf
-        mx += _mhd_val(u0, u1, i, j, k, iFluidMx(Eq, f), t_frac, has_snap)
-        my += _mhd_val(u0, u1, i, j, k, iFluidMy(Eq, f), t_frac, has_snap)
-        mz += _mhd_val(u0, u1, i, j, k, iFluidMz(Eq, f), t_frac, has_snap)
-        p_tot += _mhd_val(u0, u1, i, j, k, iFluidP(Eq, f), t_frac, has_snap)
-    end
-    rho = max(T(1.0e-30), rho)
-    inv_rho = one(T) / rho
-    bx = _mhd_val(u0, u1, i, j, k, iBx(Eq), t_frac, has_snap)
-    by = _mhd_val(u0, u1, i, j, k, iBy(Eq), t_frac, has_snap)
-    bz = _mhd_val(u0, u1, i, j, k, iBz(Eq), t_frac, has_snap)
-    pe = UsePe ? _mhd_val(u0, u1, i, j, k, iPe(Eq), t_frac, has_snap) : z0
-    return (rho, mx * inv_rho, my * inv_rho, mz * inv_rho, bx, by, bz, p_tot, pe)
-end
-
-@inline function _mhd_pe_value(
-        p_ion::T, pe_mhd::T, ::Type{Eq}, te_ti::T,
-    )::T where {T <: AbstractFloat, Eq}
-    if use_pe(Eq)
-        return max(zero(T), pe_mhd)
-    end
-    return max(zero(T), p_ion * (te_ti / (one(T) + te_ti)))
-end
-
-@inline function _mhd_pi_value(
-        p_ion::T, ::Type{Eq}, te_ti::T,
-    )::T where {T <: AbstractFloat, Eq}
-    if use_pe(Eq)
-        return max(zero(T), p_ion)
-    end
-    return max(zero(T), p_ion * (one(T) / (one(T) + te_ti)))
-end
 
 # ------------------------------------------------------------------------------
 # Fluid -> Hybrid-PIC Field & State Synchronization (Zero-Alloc Level Kernels)
@@ -1120,118 +935,6 @@ end
 # Kinetic -> Fluid Feedback (Multi-Species, Multi-Equation, UnitBridge, SDF)
 # ------------------------------------------------------------------------------
 
-@inline function _pic_cell_moments_single(
-        pic_m, i::Int, j::Int, k::Int, k_hi::Int, avg_w::T,
-    ) where {T <: AbstractFloat}
-    z0 = zero(T)
-    rho = z0; mx = z0; my = z0; mz = z0
-    pxx = z0; pyy = z0; pzz = z0
-    pxy = z0; pxz = z0; pyz = z0
-    @inbounds for dk in 0:k_hi, dj in 0:1, di in 0:1
-        ii = i + di; jj = j + dj; kk = k + dk
-        rho += T(pic_m[ii, jj, kk, iRho_])
-        mx += T(pic_m[ii, jj, kk, iMx_])
-        my += T(pic_m[ii, jj, kk, iMy_])
-        mz += T(pic_m[ii, jj, kk, iMz_])
-        pxx += T(pic_m[ii, jj, kk, iPxx_])
-        pyy += T(pic_m[ii, jj, kk, iPyy_])
-        pzz += T(pic_m[ii, jj, kk, iPzz_])
-        pxy += T(pic_m[ii, jj, kk, iPxy_])
-        pxz += T(pic_m[ii, jj, kk, iPxz_])
-        pyz += T(pic_m[ii, jj, kk, iPyz_])
-    end
-    return (
-        rho * avg_w, mx * avg_w, my * avg_w, mz * avg_w,
-        pxx * avg_w, pyy * avg_w, pzz * avg_w,
-        pxy * avg_w, pxz * avg_w, pyz * avg_w,
-    )
-end
-
-@inline function _write_fluid_feedback_cell!(
-        u_arr, i::Int, j::Int, k::Int,
-        rho::T, mx::T, my::T, mz::T,
-        bx1::T, by1::T, bz1::T,
-        p_ion::T, p_par::T, pe::T,
-        eff_alpha::T, ::Type{Eq},
-    ) where {T <: AbstractFloat, Eq <: AbstractSingleFluidMhd}
-    om = one(T) - eff_alpha
-    pmin = T(1.0e-12)
-    @inbounds begin
-        rho_old = T(u_arr[i, j, k, iRho(Eq)])
-        rho_new = om * rho_old + eff_alpha * rho
-        u_arr[i, j, k, iRho(Eq)] = rho_new
-        if Eq <: MhdMultiSpeciesEq
-            ns = nspecies(Eq)
-            sp0 = iSp0(Eq)
-            rmin = T(1.0e-30)
-            if rho_old > rmin
-                fac = rho_new / rho_old
-                for s in 0:(ns - 1)
-                    u_arr[i, j, k, sp0 + s] = max(zero(T), T(u_arr[i, j, k, sp0 + s]) * fac)
-                end
-            else
-                share = max(zero(T), rho_new) * inv(T(ns))
-                for s in 0:(ns - 1)
-                    u_arr[i, j, k, sp0 + s] = share
-                end
-            end
-        end
-        u_arr[i, j, k, iRhoUx(Eq)] = om * T(u_arr[i, j, k, iRhoUx(Eq)]) + eff_alpha * mx
-        u_arr[i, j, k, iRhoUy(Eq)] = om * T(u_arr[i, j, k, iRhoUy(Eq)]) + eff_alpha * my
-        u_arr[i, j, k, iRhoUz(Eq)] = om * T(u_arr[i, j, k, iRhoUz(Eq)]) + eff_alpha * mz
-        u_arr[i, j, k, iBx(Eq)] = om * T(u_arr[i, j, k, iBx(Eq)]) + eff_alpha * bx1
-        u_arr[i, j, k, iBy(Eq)] = om * T(u_arr[i, j, k, iBy(Eq)]) + eff_alpha * by1
-        u_arr[i, j, k, iBz(Eq)] = om * T(u_arr[i, j, k, iBz(Eq)]) + eff_alpha * bz1
-        if use_pe(Eq)
-            u_arr[i, j, k, iPe(Eq)] = om * T(u_arr[i, j, k, iPe(Eq)]) + eff_alpha * max(pmin, pe)
-            u_arr[i, j, k, iP(Eq)] = om * T(u_arr[i, j, k, iP(Eq)]) + eff_alpha * max(pmin, p_ion)
-        else
-            u_arr[i, j, k, iP(Eq)] = om * T(u_arr[i, j, k, iP(Eq)]) + eff_alpha * max(pmin, p_ion + pe)
-        end
-        if use_aniso(Eq)
-            u_arr[i, j, k, iPpar(Eq)] = om * T(u_arr[i, j, k, iPpar(Eq)]) + eff_alpha * max(pmin, p_par)
-        end
-    end
-    return nothing
-end
-
-@inline function _write_fluid_feedback_cell!(
-        u_arr, i::Int, j::Int, k::Int,
-        rho::T, mx::T, my::T, mz::T,
-        bx1::T, by1::T, bz1::T,
-        p_ion::T, p_par::T, pe::T,
-        eff_alpha::T, ::Type{MultiIonEq{NF, UsePe}},
-    ) where {T <: AbstractFloat, NF, UsePe}
-    Eq = MultiIonEq{NF, UsePe}
-    om = one(T) - eff_alpha
-    z0 = zero(T)
-    pmin = T(1.0e-12)
-    rmin = T(1.0e-30)
-    inv_nf = inv(T(NF))
-    @inbounds begin
-        rho_old = z0
-        for f in 1:NF
-            rho_old += max(z0, T(u_arr[i, j, k, iFluidRho(Eq, f)]))
-        end
-        inv_old = rho_old > rmin ? inv(rho_old) : inv_nf
-        for f in 1:NF
-            rf = T(u_arr[i, j, k, iFluidRho(Eq, f)])
-            w_f = rho_old > rmin ? max(z0, rf) * inv_old : inv_nf
-            u_arr[i, j, k, iFluidRho(Eq, f)] = om * rf + eff_alpha * (w_f * rho)
-            u_arr[i, j, k, iFluidMx(Eq, f)] = om * T(u_arr[i, j, k, iFluidMx(Eq, f)]) + eff_alpha * (w_f * mx)
-            u_arr[i, j, k, iFluidMy(Eq, f)] = om * T(u_arr[i, j, k, iFluidMy(Eq, f)]) + eff_alpha * (w_f * my)
-            u_arr[i, j, k, iFluidMz(Eq, f)] = om * T(u_arr[i, j, k, iFluidMz(Eq, f)]) + eff_alpha * (w_f * mz)
-            u_arr[i, j, k, iFluidP(Eq, f)] = om * T(u_arr[i, j, k, iFluidP(Eq, f)]) + eff_alpha * max(pmin, w_f * p_ion)
-        end
-        u_arr[i, j, k, iBx(Eq)] = om * T(u_arr[i, j, k, iBx(Eq)]) + eff_alpha * bx1
-        u_arr[i, j, k, iBy(Eq)] = om * T(u_arr[i, j, k, iBy(Eq)]) + eff_alpha * by1
-        u_arr[i, j, k, iBz(Eq)] = om * T(u_arr[i, j, k, iBz(Eq)]) + eff_alpha * bz1
-        if UsePe
-            u_arr[i, j, k, iPe(Eq)] = om * T(u_arr[i, j, k, iPe(Eq)]) + eff_alpha * max(pmin, pe)
-        end
-    end
-    return nothing
-end
 
 function _inject_pic_to_fluid_fab!(
         u_arr, cs_arr, pic_b, pic_m, pe_arr, b0_arr, w_arr,
@@ -2012,4 +1715,18 @@ function step!(coupled::CoupledMhdPicSimulation, dt::Real)
         coupled.step += 1
     end
     return dt_f
+end
+
+function _rebuild_coupled_buffers_after_load!(sim::CoupledMhdPicSimulation)
+    invalidate_snapshot!(sim.snapshot)
+    empty!(sim.snapshot.state_t0)
+    empty!(sim.sdf_weights)
+    if !isempty(sim.adapter_state.coupling_B)
+        nlev = n_levels(sim.fluid.grid)
+        pgrid = sim.pic.grid
+        sim.adapter_state.coupling_B = [allocate_cell_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
+        sim.adapter_state.coupling_moments = [allocate_cell_mf(pgrid, lev, 5) for lev in 0:(nlev - 1)]
+    end
+    mark_pic_region!(sim)
+    return sim
 end

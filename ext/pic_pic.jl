@@ -1,59 +1,3 @@
-# ==============================================================================
-# Kinetic <-> Kinetic Shared-AmrCore Infrastructure & Hybrid <-> Full-PIC Coupling
-# (Milestone 3C)
-# ==============================================================================
-
-"""
-    _allocate_owned_region_mask(g::AbstractAMReXGrid) -> Vector{AMReX.JliMultiFabAllocated}
-
-Allocate a coupling-owned per-level `iMultiFab` carrying `Bit.iTrueCell_ | Bit.iLeafCell_`
-on valid cells (and `iKineticActive_` / `iKineticBuffer_` bits managed by `LingXiaoCoupling`),
-for primary solvers whose grid has no `cell_status` (e.g., `LingXiaoBoltzX.DGGrid` and
-`LingXiaoHermite.HermiteGrid`).
-"""
-function _allocate_owned_region_mask(g::AbstractAMReXGrid)::Vector{AMReX.JliMultiFabAllocated}
-    nlev = n_levels(g)
-    amr = amr_core(g)
-    mask = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    for lev in 0:(nlev - 1)
-        # In LingXiaoBase.Bit, Int32(0) represents a valid leaf cell (is_true_leaf(0) == true).
-        imf = AMReX.allocate_cell_imf(amr, lev, 1, 1; init_val = Int32(0))
-        AMReX.fill_boundary!(imf, AMReX.geometry(g, lev))
-        mask[lev + 1] = imf
-    end
-    # Mark cells covered by a finer level with Bit.iRefined_ so is_true_leaf becomes false.
-    if nlev > 1
-        LingXiaoBase.mark_refined_cells!(mask, g; mark_neighbours = false)
-    end
-    return mask
-end
-
-# ------------------------------------------------------------------------------
-# HybridSimulation Primary-Solver Hooks & Time Snapshot
-# ------------------------------------------------------------------------------
-
-"""
-    HybridTimeSnapshot
-
-Temporal interpolation snapshot holding `center_B`, `center_Pe`, and total ion
-`node_plasma` from a primary `HybridSimulation` at `t0`.
-"""
-mutable struct HybridTimeSnapshot
-    center_B_t0::Vector{AMReX.JlMultiFabAllocated}
-    center_Pe_t0::Vector{AMReX.JlMultiFabAllocated}
-    node_plasma_t0::Vector{AMReX.JlMultiFabAllocated}
-    t0::Float64
-    t1::Float64
-    valid::Bool
-end
-
-HybridTimeSnapshot() = HybridTimeSnapshot(
-    AMReX.JlMultiFabAllocated[],
-    AMReX.JlMultiFabAllocated[],
-    AMReX.JlMultiFabAllocated[],
-    0.0, 0.0, false,
-)
-
 function invalidate_snapshot!(snap::HybridTimeSnapshot)
     snap.valid = false
     return snap
@@ -105,24 +49,6 @@ function _load_primary_checkpoint!(primary::HybridSimulation, dir::AbstractStrin
     return LingXiaoPIC.load_checkpoint!(primary, dir)
 end
 
-# ------------------------------------------------------------------------------
-# HybridSimulation <-> FullPIC (ImplicitPICSimulation / ExplicitPICSimulation)
-# ------------------------------------------------------------------------------
-
-"""
-    HybridFullPicAdapterState
-
-Adapter scratch state for shared-`AMReX.AmrCore` `HybridSimulation <-> FullPIC` coupling.
-"""
-mutable struct HybridFullPicAdapterState
-    seed_rho::Vector{AMReX.JlMultiFabAllocated}
-    seed_u::Vector{AMReX.JlMultiFabAllocated}
-    seed_uth::Vector{AMReX.JlMultiFabAllocated}
-    boundary_E_theta::Vector{AMReX.JlMultiFabAllocated}
-    ion_frac::Float64
-    elec_frac::Float64
-end
-
 function _build_hybrid_fullpic_adapter(fullpic::FullPICSimulation)::HybridFullPicAdapterState
     m_i = 0.0
     m_e = 0.0
@@ -137,7 +63,7 @@ function _build_hybrid_fullpic_adapter(fullpic::FullPICSimulation)::HybridFullPi
     m_tot = m_i + m_e
     ion_f = m_tot > 0.0 ? m_i / m_tot : 1.0
     elec_f = m_tot > 0.0 ? m_e / m_tot : 0.0
-    return HybridFullPicAdapterState(
+    return HybridFullPicAdapterState{AMReX.JlMultiFabAllocated}(
         AMReX.JlMultiFabAllocated[],
         AMReX.JlMultiFabAllocated[],
         AMReX.JlMultiFabAllocated[],
@@ -196,9 +122,9 @@ function CoupledSimulation(
         build_unit_bridge(hybrid.units, fullpic.units; primary_kind = :pic, secondary_kind = :pic) :
         unit_bridge
     state = _build_hybrid_fullpic_adapter(fullpic)
-    sim = CoupledSimulation{typeof(hybrid), typeof(fullpic), typeof(reg.shapes), HybridFullPicAdapterState}(
+    sim = CoupledSimulation{typeof(hybrid), typeof(fullpic), typeof(reg.shapes), HybridFullPicAdapterState{AMReX.JlMultiFabAllocated}}(
         hybrid, fullpic, reg, config, bridge,
-        AMReX.JlMultiFabAllocated[], HybridTimeSnapshot(), state,
+        AMReX.JlMultiFabAllocated[], HybridTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         hybrid.time, hybrid.step, TimerOutput("LingXiaoCoupling"),
     )
     levs = active_coupling_levels(hybrid.grid, config)

@@ -15,8 +15,8 @@ const KA = KernelAbstractions
 const LC = LingXiaoCoupling
 const LF = LingXiaoFluid
 
-@inline _get_desc(mf) = Base.get_extension(LC, :LingXiaoCouplingKAExt)._get_desc(mf)
-@inline _with_ext_stream(f::F) where {F} = Base.get_extension(LC, :LingXiaoCouplingKAExt)._with_ext_stream(f)
+@inline _get_desc(mf) = LC._gpu_get_desc(mf)
+@inline _with_ext_stream(f::F) where {F} = LC._gpu_with_ext_stream(f)
 
 include("ka/ionosphere_kernels.jl")
 

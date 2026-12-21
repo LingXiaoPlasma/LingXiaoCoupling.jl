@@ -1,4 +1,4 @@
-module LingXiaoCouplingBoltzXKAExt
+module LingXiaoCouplingFluidBoltzXKAExt
 
 using KernelAbstractions: KernelAbstractions, @index, @kernel
 using AMReX: AMReX

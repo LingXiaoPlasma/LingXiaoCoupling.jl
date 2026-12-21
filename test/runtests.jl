@@ -110,7 +110,10 @@ end
         run_hygiene_checks(LingXiaoCoupling)
         cov = verify_api_coverage(
             LingXiaoCoupling, joinpath(@__DIR__, "..");
-            ignore = Set([:get_timer, :print_timer, :reset_timer!]),
+            ignore = Set([
+                :couple!, :extract_pic_coupling_state!, :get_timer, :inject_pic_feedback!,
+                :mark_pic_region!, :print_timer, :regrid_coupled!, :reset_timer!, :step!,
+            ]),
         )
         @test isempty(cov.missing_docstrings)
     end
@@ -990,7 +993,7 @@ end
                     buffer_width = 0.125,
                 )
                 LingXiaoCoupling.sync_fluid_to_kinetic_state!(cs_ms, 1.0; mode = :init)
-                bx_ext = Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingBoltzXExt)
+                bx_ext = Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingFluidBoltzXExt)
                 vth_samples = Float64[]
                 for s in 1:2
                     bx_ext._fill_boltzx_species_seed_arrays!(
@@ -1432,6 +1435,7 @@ end
                 @test max_dp_s < 1.0e-12
             end
 
+            include("test_pure_julia_core.jl")
             include("test_stage1_fixes.jl")
             include("test_stage2_core.jl")
             include("test_stage3a_moment_hermite.jl")

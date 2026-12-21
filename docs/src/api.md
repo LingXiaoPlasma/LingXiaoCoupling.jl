@@ -61,6 +61,16 @@ CoupledMhdImplicitPicSimulation
 CoupledMhdExplicitPicSimulation
 CoupledMhdBoltzXSimulation
 CoupledMhdHermiteSimulation
+FluidFluidAdapterState
+CoupledFluidSimulation
+HybridTimeSnapshot
+HybridFullPicAdapterState
+FullPICTimeSnapshot
+FullPICFullPICAdapterState
+HybridHybridAdapterState
+CouplingEdge
+MultiRegionCoupledSimulation
+coupling_region_mask
 ```
 
 ## PIC-Specific Helpers & Time Stepping

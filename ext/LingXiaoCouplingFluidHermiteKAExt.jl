@@ -1,4 +1,4 @@
-module LingXiaoCouplingHermiteKAExt
+module LingXiaoCouplingFluidHermiteKAExt
 
 using KernelAbstractions: KernelAbstractions, @index, @kernel, @localmem, @synchronize
 using AMReX: AMReX

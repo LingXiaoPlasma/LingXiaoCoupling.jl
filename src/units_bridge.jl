@@ -74,8 +74,25 @@ end
     )
 end
 
-@inline function _is_moment_maxwell_phys(phys)::Bool
-    return phys isa Union{FiveMomentPhysics, SixMomentPhysics, TenMomentPhysics}
+function _default_pic_physical_units(u::MhdUnits)::PhysicalUnits
+    # Construct PhysicalUnits sharing L0 = u.L0 and c = C_SI (matching LingXiaoBase.PhysicalUnits)
+    L0 = u.L0
+    U0 = 299792458.0
+    T0 = L0 / U0
+    mp_e_ratio = 1.67262192369e-27 / 1.602176634e-19
+    M0 = 1.0e7 * L0 * mp_e_ratio * mp_e_ratio
+    rho0 = M0 / (L0 * L0 * L0)
+    n0 = rho0 / 1.67262192369e-27
+    B0 = sqrt(1.0e-7 * rho0) * U0
+    E0 = U0 * B0
+    P0 = rho0 * U0 * U0
+    Lcgs = 100.0 * L0
+    Ucgs = 100.0 * U0
+    Mcgs = 1000.0 * M0
+    Qcgs = sqrt(Mcgs * Lcgs) * Ucgs
+    Jcgs = Qcgs * Ucgs / (Lcgs * Lcgs * Lcgs)
+    J0 = Jcgs / (1.0e-5 * Ucgs)
+    return PhysicalUnits(L0, U0, T0, M0, rho0, n0, B0, E0, P0, J0, 1.0)
 end
 
 """
@@ -114,8 +131,8 @@ function build_unit_bridge(
 
     # Fluid <-> Fluid
     if primary_kind === :fluid && secondary_kind === :fluid
-        p_mm = _is_moment_maxwell_phys(primary_phys)
-        s_mm = _is_moment_maxwell_phys(secondary_phys)
+        p_mm = is_moment_maxwell_physics(primary_phys)
+        s_mm = is_moment_maxwell_physics(secondary_phys)
         if !p_mm && !s_mm
             return identity_unit_bridge()
         elseif p_mm && s_mm
@@ -127,7 +144,6 @@ function build_unit_bridge(
                 s_B = inv_cr, s_E = inv_cr2, s_J = inv_cr,
             )
         elseif !p_mm && s_mm
-            # Standard MHD (c_norm=vA=1) -> Moment-Maxwell (c_code = c_F)
             return identity_unit_bridge()
         else
             return identity_unit_bridge()
@@ -165,7 +181,7 @@ function build_unit_bridge(
 
     # Fluid / default -> secondary
     if secondary_kind === :pic
-        if _is_moment_maxwell_phys(primary_phys)
+        if is_moment_maxwell_physics(primary_phys)
             c_F = Float64(primary_phys.c_light)
             inv_c = inv(c_F)
             inv_c2 = inv_c * inv_c
@@ -195,7 +211,7 @@ function build_unit_bridge(
         om = Float64(wpe_wce)
         mu = Float64(mass_ratio)
         (om > 0 && mu > 0) || throw(ArgumentError("wpe_wce and mass_ratio must be positive"))
-        if _is_moment_maxwell_phys(primary_phys)
+        if is_moment_maxwell_physics(primary_phys)
             c_F = Float64(primary_phys.c_light)
             inv_c = inv(c_F)
             inv_c2 = inv_c * inv_c

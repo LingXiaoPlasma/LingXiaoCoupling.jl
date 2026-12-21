@@ -1,7 +1,9 @@
 # ==============================================================================
-# MultiRegionCoupledSimulation: N-Solver & 3-Tier Nested Shared-AmrCore Hierarchy
-# (Milestone 3D)
+# MultiRegionCoupledSimulation: N-Solver & 3-Tier Nested Shared-Grid Hierarchy
+# Pure-Julia orchestration; grid-specific mask/owner operations live in extensions.
 # ==============================================================================
+
+const _COUPLING_AB_MASK = (Int32(1) << Bit.iKineticActive_) | (Int32(1) << Bit.iKineticBuffer_)
 
 """
     CouplingEdge(sim::AbstractSharedGridCoupling; name = :edge, priority = 1, child = nothing)
@@ -17,19 +19,20 @@ Fields:
   later edge wins on equal priority).
 - `child`: Optional nested [`AbstractSharedGridCoupling`](@ref) whose `primary_solver` is
   `secondary_solver(sim)` (enabling 3-tier nested hierarchies such as
-  `MHD -> FiveMomentEq -> Hermite` on a single `AMReX.AmrCore`).
-- `region_mask`: Per-level coupling-owned `iMultiFab` carrying `Bit.iKineticActive_` and
+  `MHD -> FiveMomentEq -> Hermite` on a single shared grid).
+- `region_mask`: Per-level coupling-owned region mask carrying `Bit.iKineticActive_` and
   `Bit.iKineticBuffer_` bits exclusively for this edge.
 """
 mutable struct CouplingEdge{
         CS <: AbstractSharedGridCoupling,
         Ch <: Union{Nothing, AbstractSharedGridCoupling},
+        M,
     }
     const sim::CS
     const name::Symbol
     const priority::Int
     const child::Ch
-    region_mask::Vector{AMReX.JliMultiFabAllocated}
+    region_mask::M
 end
 
 function CouplingEdge(
@@ -46,14 +49,15 @@ function CouplingEdge(
             )
         )
     end
-    return CouplingEdge{CS, Ch}(sim, name, Int(priority), child, AMReX.JliMultiFabAllocated[])
+    rmask = _empty_region_mask(grid(sim))
+    return CouplingEdge{CS, Ch, typeof(rmask)}(sim, name, Int(priority), child, rmask)
 end
 
 """
     MultiRegionCoupledSimulation(primary, edges; config = CouplingConfig())
 
 Compose `N` embedded solver regions (`edges`) and optional 3-tier nested hierarchies on a
-single shared `AMReX.AmrCore` mesh driven by `primary`.
+single shared grid hierarchy driven by `primary`.
 
 Features:
 - Per-edge `region_mask` so sibling edges never clobber each other's active/buffer bits.
@@ -70,12 +74,13 @@ mutable struct MultiRegionCoupledSimulation{
         Primary,
         Edges <: Tuple{Vararg{CouplingEdge}},
         SnapT,
+        M,
     } <: AbstractSharedGridCoupling
     const primary::Primary
     const edges::Edges
     const config::CouplingConfig
     const snapshot::SnapT
-    owner_id::Vector{AMReX.JliMultiFabAllocated}
+    owner_id::M
     has_overlap::Bool
     time::Float64
     step::Int
@@ -88,116 +93,8 @@ end
 @inline LingXiaoBase.simulation_step(msim::MultiRegionCoupledSimulation) = msim.step
 @inline LingXiaoBase.units(msim::MultiRegionCoupledSimulation) = LingXiaoBase.units(msim.primary)
 
-const _COUPLING_AB_MASK = (Int32(1) << Bit.iKineticActive_) | (Int32(1) << Bit.iKineticBuffer_)
-
-function _clone_non_coupling_mask(g::AbstractAMReXGrid)::Vector{AMReX.JliMultiFabAllocated}
-    if !hasfield(typeof(g), :cell_status) || isempty(getfield(g, :cell_status))
-        return _allocate_owned_region_mask(g)
-    end
-    src = getfield(g, :cell_status)
-    nlev = n_levels(g)
-    amr = amr_core(g)
-    keep = ~_COUPLING_AB_MASK
-    out = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    for lev in 0:(nlev - 1)
-        s_mf = src[lev + 1]
-        ng = Int(AMReX.n_grow(s_mf))
-        d_mf = AMReX.allocate_cell_imf(amr, lev, 1, ng; init_val = Int32(0))
-        AMReX.each_fab(d_mf) do mfi, vbx, dst_a
-            src_a = AMReX.iarray4(s_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                dst_a[i, j, k, 1] = src_a[i, j, k, 1] & keep
-            end
-        end
-        AMReX.fill_boundary!(d_mf, AMReX.geometry(g, lev))
-        out[lev + 1] = d_mf
-    end
-    return out
-end
-
-function _rebuild_multiregion_masks!(msim::MultiRegionCoupledSimulation)
-    pg = grid(msim.primary)
-    nlev = n_levels(pg)
-    amr = amr_core(pg)
-    n_edges = length(msim.edges)
-
-    # 1. Per-edge region masks + secondary status sync
-    for edge in msim.edges
-        edge.region_mask = _clone_non_coupling_mask(pg)
-        levs = active_coupling_levels(pg, edge.sim.config)
-        mark_coupling_region!(edge.region_mask, pg, edge.sim.region; levels = levs)
-        edge.sim.region_mask = edge.region_mask
-        sec_g = grid(secondary_solver(edge.sim))
-        if hasfield(typeof(sec_g), :cell_status) && !isempty(getfield(sec_g, :cell_status))
-            sync_region_bits!(getfield(sec_g, :cell_status), edge.region_mask, pg; mask = _COUPLING_AB_MASK)
-        end
-        if hasfield(typeof(sec_g), :node_status)
-            _mark_pic_node_region!(sec_g, edge.sim.region; levels = levs)
-        end
-        empty!(edge.sim.sdf_weights)
-        _ensure_sdf_weights!(edge.sim.sdf_weights, pg, edge.sim.region)
-    end
-
-    # 2. Priority-based owner_id + overlap detection
-    owner = Vector{AMReX.JliMultiFabAllocated}(undef, nlev)
-    prio_arr = [e.priority for e in msim.edges]
-    local_overlap = false
-    for lev in 0:(nlev - 1)
-        o_mf = AMReX.allocate_cell_imf(amr, lev, 1, 0; init_val = Int32(0))
-        AMReX.each_fab(o_mf) do mfi, vbx, o_a
-            rx, ry, rz = AMReX.bounds(vbx)
-            edge_views = ntuple(e -> AMReX.iarray4(msim.edges[e].region_mask[lev + 1], mfi), n_edges)
-            @inbounds for k in rz, j in ry, i in rx
-                best_e = 0
-                best_p = typemin(Int)
-                cnt = 0
-                for e in 1:n_edges
-                    if Bit.is_kinetic_active(edge_views[e][i, j, k, 1])
-                        cnt += 1
-                        if prio_arr[e] >= best_p
-                            best_p = prio_arr[e]
-                            best_e = e
-                        end
-                    end
-                end
-                cnt >= 2 && (local_overlap = true)
-                o_a[i, j, k, 1] = Int32(best_e)
-            end
-        end
-        owner[lev + 1] = o_mf
-    end
-    msim.owner_id = owner
-    msim.has_overlap = AMReX.parallel_reduce_max_real(local_overlap ? 1.0 : 0.0) > 0.5
-
-    # 3. Union of active/buffer bits onto primary.grid.cell_status (preserving all other bits!)
-    if hasfield(typeof(pg), :cell_status) && !isempty(getfield(pg, :cell_status))
-        pcs = getfield(pg, :cell_status)
-        keep = ~_COUPLING_AB_MASK
-        for lev in 0:(nlev - 1)
-            AMReX.each_fab(pcs[lev + 1]) do mfi, vbx, p_a
-                rx, ry, rz = AMReX.bounds(vbx)
-                edge_views = ntuple(e -> AMReX.iarray4(msim.edges[e].region_mask[lev + 1], mfi), n_edges)
-                @inbounds for k in rz, j in ry, i in rx
-                    ub = Int32(0)
-                    for e in 1:n_edges
-                        ub |= edge_views[e][i, j, k, 1] & _COUPLING_AB_MASK
-                    end
-                    p_a[i, j, k, 1] = (p_a[i, j, k, 1] & keep) | ub
-                end
-            end
-            AMReX.fill_boundary!(pcs[lev + 1], AMReX.geometry(pg, lev))
-        end
-    end
-    return msim
-end
-
-function _normalize_edge(e::CouplingEdge)
-    return e
-end
-function _normalize_edge(sim::AbstractSharedGridCoupling)
-    return CouplingEdge(sim)
-end
+@inline _normalize_edge(e::CouplingEdge) = e
+@inline _normalize_edge(sim::AbstractSharedGridCoupling) = CouplingEdge(sim)
 
 function MultiRegionCoupledSimulation(
         primary::Primary,
@@ -213,14 +110,12 @@ function MultiRegionCoupledSimulation(
             ArgumentError("Edge $idx ($(e.name)) primary_solver must be identical (===) to MultiRegionCoupledSimulation primary.")
         )
     end
-    # Reuse the snapshot type from the first edge (primary solver is identical across all edges)
-    snap = edges[1].sim.snapshot isa MhdTimeSnapshot ? MhdTimeSnapshot() :
-        edges[1].sim.snapshot isa HybridTimeSnapshot ? HybridTimeSnapshot() :
-        deepcopy(edges[1].sim.snapshot)
+    snap = _new_primary_snapshot(primary)
     invalidate_snapshot!(snap)
-    msim = MultiRegionCoupledSimulation{Primary, typeof(edges), typeof(snap)}(
+    oid = _empty_region_mask(pg)
+    msim = MultiRegionCoupledSimulation{Primary, typeof(edges), typeof(snap), typeof(oid)}(
         primary, edges, config, snap,
-        AMReX.JliMultiFabAllocated[], false,
+        oid, false,
         simulation_time(primary), simulation_step(primary),
         TimerOutput("LingXiaoCoupling"),
     )
@@ -239,48 +134,16 @@ function _run_edge_feedback!(
     )
     alpha = edge.sim.config.feedback_alpha
     alpha <= 0.0 && return nothing
-    if !msim.has_overlap || !(msim.primary isa FluidSolver)
+    if !msim.has_overlap
         sync_kinetic_to_fluid!(edge.sim; alpha = alpha)
         return nothing
     end
-    # Snapshot primary state on active cells NOT owned by edge_idx, run generic feedback, restore.
-    primary = msim.primary
-    Eq = _fluid_eq_type(primary)
-    nv = LingXiaoFluid.nvar(Eq)
-    pg = primary.grid
-    levs = active_coupling_levels(pg, edge.sim.config)
-    saved = Dict{Int, AMReX.JlMultiFabAllocated}()
-    for lev in levs
-        L = lev + 1
-        src = primary.state_new[L]
-        bak = AMReX.allocate_cell_mf(pg.amr, lev, nv, 0; init_val = 0.0)
-        AMReX.copy_from!(bak, src, 0, 0, nv, 0)
-        saved[L] = bak
-    end
+    levs = active_coupling_levels(grid(msim.primary), edge.sim.config)
+    saved = _mr_snapshot_overlap_cells(msim.primary, levs)
     sync_kinetic_to_fluid!(edge.sim; alpha = alpha)
-    e_idx32 = Int32(edge_idx)
-    for lev in levs
-        L = lev + 1
-        dst = primary.state_new[L]
-        bak = saved[L]
-        o_mf = msim.owner_id[L]
-        e_mf = edge.region_mask[L]
-        AMReX.each_fab(dst) do mfi, vbx, d_a
-            b_a = AMReX.array4(bak, mfi)
-            o_a = AMReX.iarray4(o_mf, mfi)
-            e_a = AMReX.iarray4(e_mf, mfi)
-            rx, ry, rz = AMReX.bounds(vbx)
-            @inbounds for k in rz, j in ry, i in rx
-                if Bit.is_kinetic_active(e_a[i, j, k, 1]) && o_a[i, j, k, 1] != e_idx32
-                    for c in 1:nv
-                        d_a[i, j, k, c] = b_a[i, j, k, c]
-                    end
-                end
-            end
-        end
+    if saved !== nothing
+        _mr_restore_non_owned_cells!(msim.primary, saved, msim.owner_id, edge.region_mask, edge_idx, levs)
     end
-    average_down!(primary)
-    fill_ghost_cells!(primary, primary.time)
     return nothing
 end
 
@@ -410,7 +273,7 @@ function regrid_coupled!(msim::MultiRegionCoupledSimulation, time::Real = msim.t
         for edge in msim.edges
             _snapshot_edge_recursive!(edge)
         end
-        # Phase 2: Regrid primary AmrCore once
+        # Phase 2: Regrid primary grid once
         primary_regrid!(msim.primary, t)
         invalidate_snapshot!(msim.snapshot)
         # Phase 3: Regrid all secondaries & nested children on new hierarchy
@@ -443,7 +306,7 @@ _save_child_checkpoint!(c::MultiRegionCoupledSimulation, dir::AbstractString) =
 
 function _load_edge_checkpoint!(edge::CouplingEdge, dir::AbstractString)
     _load_secondary_checkpoint!(secondary_solver(edge.sim), joinpath(dir, "secondary"))
-    invalidate_snapshot!(edge.sim.snapshot)
+    reset_snapshot_buffers!(edge.sim.snapshot)
     _reset_adapter_buffers_after_load!(edge.sim)
     if edge.child !== nothing
         _load_child_checkpoint!(edge.child, joinpath(dir, "child"))
@@ -453,7 +316,7 @@ end
 
 function _load_child_checkpoint!(c::CoupledSimulation, dir::AbstractString)
     _load_secondary_checkpoint!(secondary_solver(c), dir)
-    invalidate_snapshot!(c.snapshot)
+    reset_snapshot_buffers!(c.snapshot)
     _reset_adapter_buffers_after_load!(c)
     return c
 end
@@ -463,12 +326,13 @@ _load_child_checkpoint!(c::MultiRegionCoupledSimulation, dir::AbstractString) =
 
 function save_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractString)::String
     d = String(dir)
+    pg = grid(msim.primary)
     mkpath(d)
     _save_primary_checkpoint!(msim.primary, joinpath(d, "primary"))
     for (i, edge) in enumerate(msim.edges)
         _save_edge_checkpoint!(edge, joinpath(d, "edge_$i"))
     end
-    if AMReX.parallel_ioprocessor()
+    if _parallel_ioprocessor(pg)
         hdr = joinpath(d, "Header")
         tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
         try
@@ -484,12 +348,13 @@ function save_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractStrin
             rethrow()
         end
     end
-    AMReX.parallel_barrier()
+    _parallel_barrier(pg)
     return d
 end
 
 function load_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractString)
     d = String(dir)
+    pg = grid(msim.primary)
     hdr = joinpath(d, "Header")
     isfile(hdr) || throw(ArgumentError("MultiRegion checkpoint header not found: $hdr"))
     meta = Dict{String, String}()
@@ -507,10 +372,10 @@ function load_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractStrin
     for (i, edge) in enumerate(msim.edges)
         _load_edge_checkpoint!(edge, joinpath(d, "edge_$i"))
     end
-    invalidate_snapshot!(msim.snapshot)
+    reset_snapshot_buffers!(msim.snapshot)
     _rebuild_multiregion_masks!(msim)
     msim.time = parse(Float64, meta["time"])
     msim.step = parse(Int, meta["step"])
-    AMReX.parallel_barrier()
+    _parallel_barrier(pg)
     return msim
 end

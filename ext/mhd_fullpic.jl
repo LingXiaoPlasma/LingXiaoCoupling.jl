@@ -2,28 +2,6 @@
 # MHD / Multi-Fluid <-> Full-PIC (ImplicitPICSimulation & ExplicitPICSimulation)
 # ==============================================================================
 
-const FullPICSimulation = Union{ImplicitPICSimulation, ExplicitPICSimulation}
-const MultiFluidEMEq = Union{FiveMomentEq, SixMomentEq, TenMomentEq}
-const FullPICPrimaryEq = Union{AbstractSingleFluidMhd, MultiIonEq, MultiFluidEMEq}
-
-"""
-    MhdFullPicAdapterState
-
-Preallocated per-level `MultiFab` scratch buffers and species-mapping metadata for
-shared-`AmrCore` coupling between `LingXiaoFluid` (`FluidSolver`) and full-PIC
-(`ImplicitPICSimulation` or `ExplicitPICSimulation`).
-"""
-mutable struct MhdFullPicAdapterState
-    seed_rho::Vector{AMReX.JlMultiFabAllocated}
-    seed_u::Vector{AMReX.JlMultiFabAllocated}
-    seed_uth::Vector{AMReX.JlMultiFabAllocated}
-    boundary_E_theta::Vector{AMReX.JlMultiFabAllocated}
-    species_to_fluid::Vector{Int}
-    species_mass_frac::Vector{Float64}
-    ion_frac::Float64
-    elec_frac::Float64
-    qm_ion::Float64
-end
 
 function _build_fullpic_adapter_state(
         fluid::FluidSolver{Eq},
@@ -87,7 +65,7 @@ function _build_fullpic_adapter_state(
                 mfrac[s] = w_elec > 0.0 ? elec_frac * (w / w_elec) : 0.0
             end
         end
-        return MhdFullPicAdapterState(
+        return MhdFullPicAdapterState{AMReX.JlMultiFabAllocated}(
             AMReX.JlMultiFabAllocated[],
             AMReX.JlMultiFabAllocated[],
             AMReX.JlMultiFabAllocated[],
@@ -141,7 +119,7 @@ function _build_fullpic_adapter_state(
                 s2f[s] == f && (mfrac[s] = wf > 0.0 ? pic.species[s].config.density * inv_wf : inv(Float64(max(1, cnt_f))))
             end
         end
-        return MhdFullPicAdapterState(
+        return MhdFullPicAdapterState{AMReX.JlMultiFabAllocated}(
             AMReX.JlMultiFabAllocated[],
             AMReX.JlMultiFabAllocated[],
             AMReX.JlMultiFabAllocated[],
@@ -155,9 +133,6 @@ function _build_fullpic_adapter_state(
     end
 end
 
-@inline _multifluid_nf(::Type{FiveMomentEq{NF}}) where {NF} = NF
-@inline _multifluid_nf(::Type{SixMomentEq{NF}}) where {NF} = NF
-@inline _multifluid_nf(::Type{TenMomentEq{NF}}) where {NF} = NF
 
 function _ensure_fullpic_seed_buffers!(state::MhdFullPicAdapterState, pgrid::PICGrid, nlev::Int)
     if length(state.seed_rho) != nlev ||
@@ -177,52 +152,6 @@ function _ensure_fullpic_boundary_E!(state::MhdFullPicAdapterState, pgrid::PICGr
     return state
 end
 
-function _mark_pic_node_region!(
-        pgrid::PICGrid, region::CouplingRegion;
-        levels::AbstractVector{Int} = 0:(n_levels(pgrid) - 1),
-    )
-    shapes = region.shapes
-    buf_w = region.buffer_width
-    in_active = (x, y, z) -> begin
-        isempty(shapes) && return false
-        for s in shapes
-            signed_distance(s, x, y, z) <= 0.0 && return true
-        end
-        return false
-    end
-    in_buffer = (x, y, z) -> begin
-        (isempty(shapes) || buf_w <= 0.0) && return false
-        for s in shapes
-            d = signed_distance(s, x, y, z)
-            if 0.0 < d <= buf_w
-                return true
-            end
-        end
-        return false
-    end
-    mark_node_region_bits!(pgrid, in_active, in_buffer)
-    for lev in 0:(n_levels(pgrid) - 1)
-        lev in levels && continue
-        ns = pgrid.node_status[lev + 1]
-        if _is_gpu_grid(pgrid)
-            _gpu_clear_node_region_bits!(ns, pgrid, lev)
-        else
-            AMReX.each_fab(ns) do _, vbx, arr
-                rx, ry, rz = AMReX.bounds(vbx)
-                @inbounds for k in rz, j in ry, i in rx
-                    st = arr[i, j, k, 1]
-                    st = Bit.remove_kinetic_active(st)
-                    st = Bit.remove_kinetic_buffer(st)
-                    st = Bit.remove_pic_active(st)
-                    st = Bit.remove_pic_buffer(st)
-                    arr[i, j, k, 1] = st
-                end
-            end
-            AMReX.fill_boundary!(ns, AMReX.geometry(pgrid, lev))
-        end
-    end
-    return nothing
-end
 
 """
     CoupledSimulation(
@@ -263,9 +192,9 @@ function CoupledSimulation(
         build_unit_bridge(fluid.units, pic.units; primary_phys = fluid.phys, secondary_kind = :pic) :
         unit_bridge
     state = _build_fullpic_adapter_state(fluid, pic; species_to_fluid = species_to_fluid)
-    sim = CoupledSimulation{typeof(fluid), typeof(pic), typeof(reg.shapes), MhdFullPicAdapterState}(
+    sim = CoupledSimulation{typeof(fluid), typeof(pic), typeof(reg.shapes), MhdFullPicAdapterState{AMReX.JlMultiFabAllocated}}(
         fluid, pic, reg, config, bridge,
-        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot(), state,
+        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
     levs = active_coupling_levels(fluid.grid, config)
@@ -423,62 +352,6 @@ end
 # Equation Extractors for MultiFluidEMEq (FiveMomentEq, SixMomentEq, TenMomentEq)
 # ------------------------------------------------------------------------------
 
-@inline function _multifluid_EM_cell(
-        u0, u1, i::Int, j::Int, k::Int, t_frac::T, has_snap::Bool, ::Type{Eq},
-    ) where {T <: AbstractFloat, Eq <: MultiFluidEMEq}
-    return (
-        _mhd_val(u0, u1, i, j, k, iBx(Eq), t_frac, has_snap),
-        _mhd_val(u0, u1, i, j, k, iBy(Eq), t_frac, has_snap),
-        _mhd_val(u0, u1, i, j, k, iBz(Eq), t_frac, has_snap),
-        _mhd_val(u0, u1, i, j, k, iEx(Eq), t_frac, has_snap),
-        _mhd_val(u0, u1, i, j, k, iEy(Eq), t_frac, has_snap),
-        _mhd_val(u0, u1, i, j, k, iEz(Eq), t_frac, has_snap),
-    )
-end
-
-@inline function _multifluid_species_prim(
-        u0, u1, i::Int, j::Int, k::Int, f::Int, t_frac::T, has_snap::Bool,
-        ::Type{FiveMomentEq{NF}},
-    ) where {T <: AbstractFloat, NF}
-    Eq = FiveMomentEq{NF}
-    rho = max(T(1.0e-30), _mhd_val(u0, u1, i, j, k, iFluidRho(Eq, f), t_frac, has_snap))
-    inv_r = inv(rho)
-    ux = _mhd_val(u0, u1, i, j, k, iFluidMx(Eq, f), t_frac, has_snap) * inv_r
-    uy = _mhd_val(u0, u1, i, j, k, iFluidMy(Eq, f), t_frac, has_snap) * inv_r
-    uz = _mhd_val(u0, u1, i, j, k, iFluidMz(Eq, f), t_frac, has_snap) * inv_r
-    p = max(zero(T), _mhd_val(u0, u1, i, j, k, iFluidP(Eq, f), t_frac, has_snap))
-    return (rho, ux, uy, uz, p, p, p)
-end
-
-@inline function _multifluid_species_prim(
-        u0, u1, i::Int, j::Int, k::Int, f::Int, t_frac::T, has_snap::Bool,
-        ::Type{SixMomentEq{NF}},
-    ) where {T <: AbstractFloat, NF}
-    Eq = SixMomentEq{NF}
-    rho = max(T(1.0e-30), _mhd_val(u0, u1, i, j, k, iFluidRho(Eq, f), t_frac, has_snap))
-    inv_r = inv(rho)
-    ux = _mhd_val(u0, u1, i, j, k, iFluidMx(Eq, f), t_frac, has_snap) * inv_r
-    uy = _mhd_val(u0, u1, i, j, k, iFluidMy(Eq, f), t_frac, has_snap) * inv_r
-    uz = _mhd_val(u0, u1, i, j, k, iFluidMz(Eq, f), t_frac, has_snap) * inv_r
-    p = max(zero(T), _mhd_val(u0, u1, i, j, k, iFluidP(Eq, f), t_frac, has_snap))
-    return (rho, ux, uy, uz, p, p, p)
-end
-
-@inline function _multifluid_species_prim(
-        u0, u1, i::Int, j::Int, k::Int, f::Int, t_frac::T, has_snap::Bool,
-        ::Type{TenMomentEq{NF}},
-    ) where {T <: AbstractFloat, NF}
-    Eq = TenMomentEq{NF}
-    rho = max(T(1.0e-30), _mhd_val(u0, u1, i, j, k, iFluidRho(Eq, f), t_frac, has_snap))
-    inv_r = inv(rho)
-    ux = _mhd_val(u0, u1, i, j, k, iFluidMx(Eq, f), t_frac, has_snap) * inv_r
-    uy = _mhd_val(u0, u1, i, j, k, iFluidMy(Eq, f), t_frac, has_snap) * inv_r
-    uz = _mhd_val(u0, u1, i, j, k, iFluidMz(Eq, f), t_frac, has_snap) * inv_r
-    pxx = max(zero(T), _mhd_val(u0, u1, i, j, k, iFluidPxx(Eq, f), t_frac, has_snap))
-    pyy = max(zero(T), _mhd_val(u0, u1, i, j, k, iFluidPyy(Eq, f), t_frac, has_snap))
-    pzz = max(zero(T), _mhd_val(u0, u1, i, j, k, iFluidPzz(Eq, f), t_frac, has_snap))
-    return (rho, ux, uy, uz, pxx, pyy, pzz)
-end
 
 # ------------------------------------------------------------------------------
 # Fluid -> Full-PIC Field Synchronization (Node E & Cell/Node B)
@@ -1238,76 +1111,6 @@ function _inject_fullpic_mhd_level!(
     return nothing
 end
 
-@inline function _write_multifluid_species!(
-        u_arr, i::Int, j::Int, k::Int, f::Int,
-        rho::T, mx::T, my::T, mz::T,
-        pxx::T, pyy::T, pzz::T,
-        pxy::T, pxz::T, pyz::T,
-        p_par::T, eff_alpha::T, ::Type{FiveMomentEq{NF}},
-    ) where {T <: AbstractFloat, NF}
-    Eq = FiveMomentEq{NF}
-    _ = pxy, pxz, pyz, p_par
-    om = one(T) - eff_alpha
-    pmin = T(1.0e-12)
-    p_iso = max(pmin, (pxx + pyy + pzz) / T(3))
-    @inbounds begin
-        u_arr[i, j, k, iFluidRho(Eq, f)] = om * T(u_arr[i, j, k, iFluidRho(Eq, f)]) + eff_alpha * rho
-        u_arr[i, j, k, iFluidMx(Eq, f)] = om * T(u_arr[i, j, k, iFluidMx(Eq, f)]) + eff_alpha * mx
-        u_arr[i, j, k, iFluidMy(Eq, f)] = om * T(u_arr[i, j, k, iFluidMy(Eq, f)]) + eff_alpha * my
-        u_arr[i, j, k, iFluidMz(Eq, f)] = om * T(u_arr[i, j, k, iFluidMz(Eq, f)]) + eff_alpha * mz
-        u_arr[i, j, k, iFluidP(Eq, f)] = om * T(u_arr[i, j, k, iFluidP(Eq, f)]) + eff_alpha * p_iso
-    end
-    return nothing
-end
-
-@inline function _write_multifluid_species!(
-        u_arr, i::Int, j::Int, k::Int, f::Int,
-        rho::T, mx::T, my::T, mz::T,
-        pxx::T, pyy::T, pzz::T,
-        pxy::T, pxz::T, pyz::T,
-        p_par::T, eff_alpha::T, ::Type{SixMomentEq{NF}},
-    ) where {T <: AbstractFloat, NF}
-    Eq = SixMomentEq{NF}
-    _ = pxy, pxz, pyz
-    om = one(T) - eff_alpha
-    pmin = T(1.0e-12)
-    p_iso = max(pmin, (pxx + pyy + pzz) / T(3))
-    @inbounds begin
-        u_arr[i, j, k, iFluidRho(Eq, f)] = om * T(u_arr[i, j, k, iFluidRho(Eq, f)]) + eff_alpha * rho
-        u_arr[i, j, k, iFluidMx(Eq, f)] = om * T(u_arr[i, j, k, iFluidMx(Eq, f)]) + eff_alpha * mx
-        u_arr[i, j, k, iFluidMy(Eq, f)] = om * T(u_arr[i, j, k, iFluidMy(Eq, f)]) + eff_alpha * my
-        u_arr[i, j, k, iFluidMz(Eq, f)] = om * T(u_arr[i, j, k, iFluidMz(Eq, f)]) + eff_alpha * mz
-        u_arr[i, j, k, iFluidP(Eq, f)] = om * T(u_arr[i, j, k, iFluidP(Eq, f)]) + eff_alpha * p_iso
-        u_arr[i, j, k, iFluidPpar(Eq, f)] = om * T(u_arr[i, j, k, iFluidPpar(Eq, f)]) + eff_alpha * max(pmin, p_par)
-    end
-    return nothing
-end
-
-@inline function _write_multifluid_species!(
-        u_arr, i::Int, j::Int, k::Int, f::Int,
-        rho::T, mx::T, my::T, mz::T,
-        pxx::T, pyy::T, pzz::T,
-        pxy::T, pxz::T, pyz::T,
-        p_par::T, eff_alpha::T, ::Type{TenMomentEq{NF}},
-    ) where {T <: AbstractFloat, NF}
-    Eq = TenMomentEq{NF}
-    _ = p_par
-    om = one(T) - eff_alpha
-    pmin = T(1.0e-12)
-    @inbounds begin
-        u_arr[i, j, k, iFluidRho(Eq, f)] = om * T(u_arr[i, j, k, iFluidRho(Eq, f)]) + eff_alpha * rho
-        u_arr[i, j, k, iFluidMx(Eq, f)] = om * T(u_arr[i, j, k, iFluidMx(Eq, f)]) + eff_alpha * mx
-        u_arr[i, j, k, iFluidMy(Eq, f)] = om * T(u_arr[i, j, k, iFluidMy(Eq, f)]) + eff_alpha * my
-        u_arr[i, j, k, iFluidMz(Eq, f)] = om * T(u_arr[i, j, k, iFluidMz(Eq, f)]) + eff_alpha * mz
-        u_arr[i, j, k, iFluidPxx(Eq, f)] = om * T(u_arr[i, j, k, iFluidPxx(Eq, f)]) + eff_alpha * max(pmin, pxx)
-        u_arr[i, j, k, iFluidPxy(Eq, f)] = om * T(u_arr[i, j, k, iFluidPxy(Eq, f)]) + eff_alpha * pxy
-        u_arr[i, j, k, iFluidPxz(Eq, f)] = om * T(u_arr[i, j, k, iFluidPxz(Eq, f)]) + eff_alpha * pxz
-        u_arr[i, j, k, iFluidPyy(Eq, f)] = om * T(u_arr[i, j, k, iFluidPyy(Eq, f)]) + eff_alpha * max(pmin, pyy)
-        u_arr[i, j, k, iFluidPyz(Eq, f)] = om * T(u_arr[i, j, k, iFluidPyz(Eq, f)]) + eff_alpha * pyz
-        u_arr[i, j, k, iFluidPzz(Eq, f)] = om * T(u_arr[i, j, k, iFluidPzz(Eq, f)]) + eff_alpha * max(pmin, pzz)
-    end
-    return nothing
-end
 
 function _inject_fullpic_multifluid_level!(
         dst_u, cs, cB, b0_mf, nE, w_mf, pic::FullPICSimulation,
@@ -1699,4 +1502,12 @@ function regrid_secondary!(
         fluid, pic, sim.adapter_state, sim.snapshot, sim.unit_bridge, cfg, sim.timer, 1.0, !preserve,
     )
     return sim
+end
+
+function _reset_adapter_buffers_after_load!(sim::CoupledSimulation{<:FluidSolver, <:FullPICSimulation})
+    empty!(sim.adapter_state.seed_rho)
+    empty!(sim.adapter_state.seed_u)
+    empty!(sim.adapter_state.seed_uth)
+    empty!(sim.adapter_state.boundary_E_theta)
+    return nothing
 end

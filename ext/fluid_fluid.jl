@@ -13,20 +13,6 @@
 const _FluidMomentMaxwellEq = Union{FiveMomentEq, SixMomentEq, TenMomentEq}
 const _FluidHeteroTargetEq = Union{_FluidMomentMaxwellEq, MultiIonEq}
 
-"""
-    FluidFluidAdapterState
-
-Adapter scratch state for shared-`AMReX.AmrCore` `FluidSolver <-> FluidSolver` coupling.
-"""
-mutable struct FluidFluidAdapterState
-    active_mask_only::Bool
-    species_to_fluid::Vector{Int}
-    regrid_snap::Any
-end
-
-FluidFluidAdapterState(; active_mask_only::Bool = false, species_to_fluid::Vector{Int} = Int[]) =
-    FluidFluidAdapterState(active_mask_only, copy(species_to_fluid), nothing)
-
 function _reset_adapter_buffers_after_load!(sim::CoupledSimulation{<:FluidSolver, <:FluidSolver})
     sim.adapter_state.regrid_snap = nothing
     return nothing
@@ -127,7 +113,7 @@ function CoupledSimulation(
 
     sim = CoupledSimulation{typeof(primary), typeof(secondary), typeof(reg.shapes), FluidFluidAdapterState}(
         primary, secondary, reg, config, bridge,
-        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot(), state,
+        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         primary.time, primary.step, TimerOutput("LingXiaoCoupling"),
     )
     levs = active_coupling_levels(primary.grid, config)
