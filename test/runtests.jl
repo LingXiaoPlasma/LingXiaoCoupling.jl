@@ -1442,6 +1442,7 @@ end
             include("test_stage3b_fluid_fluid.jl")
             include("test_stage3c_kinetic_kinetic.jl")
             include("test_stage3d_multi_region.jl")
+            include("test_inpackage_expanded.jl")
         end
     finally
         GC.gc()

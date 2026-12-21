@@ -27,8 +27,8 @@ using LingXiaoFluid: LingXiaoFluid, AbstractSingleFluidMhd,
     SixMomentPhysics, TenMomentEq, TenMomentPhysics, advance!, average_down!, eval_b0,
     fill_ghost_cells!, has_b0, iBx, iBy, iBz, iEx, iEy, iEz, iFluidMx, iFluidMy,
     iFluidMz, iFluidP, iFluidPpar, iFluidPxx, iFluidPxy, iFluidPxz, iFluidPyy, iFluidPyz,
-    iFluidPzz, iFluidRho, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0,
-    nfluid, nspecies, regrid!, use_aniso, use_b, use_pe
+    iFluidPzz, iFluidRho, iHyp, iHypB, iHypE, iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0,
+    nfluid, nspecies, regrid!, use_aniso, use_b, use_hyp, use_pe
 using TimerOutputs: TimerOutput, @timeit
 
 const _FluidMomentMaxwellEq = Union{FiveMomentEq, SixMomentEq, TenMomentEq}
