@@ -148,7 +148,7 @@ end
 function _copy_hybrid_B_to_fullpic_lev!(
         dst_B::AMReX.JlMultiFab,
         hybrid::HybridSimulation,
-        fullpic::FullPICSimulation,
+        fullpic::Union{FullPICSimulation, HybridSimulation},
         cs_mf::AMReX.JliMultiFab,
         snap::HybridTimeSnapshot,
         bridge::UnitBridge,

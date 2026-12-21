@@ -3,7 +3,8 @@ module LingXiaoCouplingPICExt
 using AMReX: AMReX, n_levels
 using LingXiaoBase: AbstractGeoShape, Bit, LingXiaoBase, reallocate_fields!, rebuild_status_masks!, signed_distance
 using LingXiaoCoupling: CouplingConfig, CouplingRegion,
-    HybridFullPicAdapterState, HybridTimeSnapshot, UnitBridge,
+    FullPICFullPICAdapterState, FullPICTimeSnapshot, HybridFullPicAdapterState,
+    HybridHybridAdapterState, HybridTimeSnapshot, UnitBridge,
     _ensure_sdf_weights!, _gpu_clear_node_region_bits!, _is_gpu_grid,
     active_coupling_levels, build_unit_bridge, coupling_region_mask,
     mark_coupling_region!, validate_coupling_config, verify_shared_grid
@@ -16,11 +17,13 @@ import LingXiaoCoupling: CoupledSimulation, _load_primary_checkpoint!, _load_sec
     sync_fluid_to_kinetic_state!, sync_kinetic_to_fluid!
 using LingXiaoPIC: LingXiaoPIC, ExplicitPICSimulation, HybridSimulation,
     ImplicitPICSimulation, PICGrid, allocate_cell_mf, allocate_node_mf,
-    apply_node_B_bc!, average_center_to_node!, calc_implicit_dt,
+    apply_node_B_bc!, apply_node_E_bc!, apply_pe_zero_gradient_bc!,
+    average_center_to_node!, calc_hybrid_dt_and_subcycle, calc_implicit_dt,
     explicit_cfl_dt, iMx_, iMy_, iMz_, iPxx_, iPxy_, iPxz_, iPyy_, iPyz_, iPzz_,
-    iRho_, mark_node_region_bits!, populate_cells_from_arrays!,
-    prune_and_refresh_buffer_particles!, step_explicit_pic!, step_hybrid!,
-    step_implicit_pic!
+    iRho_, inv_cell_size, mark_node_region_bits!, populate_cells_from_arrays!,
+    prob_lo, prune_and_refresh_buffer_particles!, step_explicit_pic!, step_hybrid!,
+    step_implicit_pic!, sum_all_species_moments!, sum_explicit_species_moments!,
+    sum_implicit_species_moments!
 using TimerOutputs: TimerOutput, @timeit
 
 const FullPICSimulation = Union{ImplicitPICSimulation, ExplicitPICSimulation}
@@ -127,5 +130,6 @@ end
 _new_primary_snapshot(::HybridSimulation) = HybridTimeSnapshot{AMReX.JlMultiFabAllocated}()
 
 include("pic_pic.jl")
+include("pic_pic_expanded.jl")
 
 end # module LingXiaoCouplingPICExt

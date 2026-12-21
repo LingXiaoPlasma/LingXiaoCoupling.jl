@@ -2,19 +2,20 @@
 
 # LingXiaoCoupling.jl
 
-Native Julia shared-grid (`AMReX.AmrCore`) multi-solver coupling layer for the **LingXiaoPlasma** (**灵鸮 / 凌霄**, *Língxiāo*) ecosystem uniting `LingXiaoFluid.jl` (multi-level FV MHD and multi-fluid solvers) with kinetic plasma solvers across serial and MPI runs with zero C++ glue.
+Pure-Julia multi-solver coupling orchestrator for the **LingXiaoPlasma** (**灵鸮 / 凌霄**, *Língxiāo*) ecosystem. Core dependencies are strictly pure Julia (`LingXiaoBase`, `LingXiaoIO`, `PrecompileTools`, `TimerOutputs`); `AMReX`, `LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`, space-weather models, and GPU kernels load lazily via 17 symmetric package extensions.
 
 ## Features
 
-- **Generic Shared-Grid Coupling Utilities**:
-  - `AbstractSharedGridCoupling` (`<: LingXiaoBase.AbstractCoupledSimulation`), `CoupledSimulation`, `CouplingRegion`, `CouplingConfig`, `UnitBridge` (`build_unit_bridge`), `primary_solver`, `secondary_solver`, `shared_amr`, and `verify_shared_grid` formalize multi-solver drivers on a single `AMReX.AmrCore`.
-  - `mark_coupling_region!` delegates to `LingXiaoBase.mark_region_bits!` and `LingXiaoBase.sync_region_bits!` using `Bit.iKineticActive_` / `Bit.iKineticBuffer_`.
-  - Unified coupling lifecycle via `sync_fluid_to_kinetic_fields!`, `sync_fluid_to_kinetic_state!`, `compute_kinetic_dt`, `advance_kinetic_substep!`, `sync_kinetic_to_fluid!`, `regrid_secondary!`, and `regrid_coupled!`.
-  - Conservative FV ↔ nodal GLL DG transfer operators (`fv_to_dg_gll!`, `dg_gll_to_fv`).
-- **MHD / Multi-Fluid ↔ PIC (`LingXiaoPIC.jl`)**:
-  - `CoupledMhdPicSimulation` (Hybrid-PIC, including multi-equation MHD and multi-level AMR).
-  - `CoupledMhdImplicitPicSimulation` and `CoupledMhdExplicitPicSimulation` (Full-PIC across single-fluid MHD, `MultiIonEq`, `FiveMomentEq`, `SixMomentEq`, and `TenMomentEq`).
-- **MHD / Multi-Fluid ↔ Hybrid-Vlasov DG (`LingXiaoBoltzX.jl` weakdep)**:
-  - `CoupledMhdBoltzXSimulation` via `LingXiaoCouplingBoltzXExt` (dense, `sparse = true`, and multi-level AMR).
-- **MHD / Multi-Fluid ↔ AW-Hermite DG Vlasov-Maxwell (`LingXiaoHermite.jl` weakdep)**:
-  - `CoupledMhdHermiteSimulation` via `LingXiaoCouplingHermiteExt` (shared `AmrCore` `coupling_level`, coarse-fine boundary trace coupling, and MPI-safe AMR overlap preservation).
+- **Pure-Julia Core & Symmetric Extensions**:
+  - `AbstractSharedGridCoupling` (`<: LingXiaoBase.AbstractCoupledSimulation`), `CoupledSimulation`, `MultiRegionCoupledSimulation`, `CouplingEdge`, `CouplingRegion`, `CouplingConfig`, `UnitBridge` (`build_unit_bridge`), and `fv_to_dg_gll!` / `dg_gll_to_fv` work on any `AbstractPlasmaGrid` without loading C++ `AMReX`.
+  - Symmetric grid (`AMReXExt`, `AMReXKAExt`), single-solver (`FluidExt`, `PICExt`, `BoltzXExt`, `HermiteExt`), and cross-package pair extensions (`FluidPICExt`, `FluidBoltzXExt`, `FluidHermiteExt`, `BoltzXPICExt`, `BoltzXHermiteExt`, plus KA GPU and space-weather extensions).
+- **In-Package Coupling**:
+  - **`LingXiaoFluid ↔ LingXiaoFluid`** (`LingXiaoCouplingFluidExt`): homogeneous pairs, heterogeneous single-fluid MHD (`MhdEq`, `MhdHypEq`, `MhdPeEq`, `MhdHypPeEq`, `MhdAnisoPEq`, `MhdMultiSpeciesEq`), moment-Maxwell hierarchy (`Five ↔ Six ↔ TenMomentEq` with exact gyrotropic tensor rotation & `c_light` bridge), `MultiIonEq ↔ MultiIonEq`, `MultiIonEq ↔ Five/Six/TenMomentEq`, and reversed-fidelity multi-fluid → MHD. Supports both exterior pinning and opt-in active-cell masking.
+  - **`LingXiaoPIC ↔ LingXiaoPIC`** (`LingXiaoCouplingPICExt`): `Hybrid ↔ FullPIC`, `ImplicitPIC ↔ ExplicitPIC` (both directions), and homogeneous `Implicit`, `Explicit`, and `Hybrid` pairs.
+- **Cross-Package Coupling**:
+  - `Fluid ↔ Hybrid-PIC / Full-PIC` (`LingXiaoCouplingFluidPICExt`): `CoupledMhdPicSimulation`, `CoupledMhdImplicitPicSimulation`, `CoupledMhdExplicitPicSimulation`.
+  - `Fluid ↔ BoltzX` (`LingXiaoCouplingFluidBoltzXExt`) and `BoltzX ↔ Full-PIC` (`LingXiaoCouplingBoltzXPICExt`).
+  - `Fluid ↔ Hermite` (`LingXiaoCouplingFluidHermiteExt`, incl. `Five/Six/TenMomentEq`).
+  - `BoltzX ↔ Hermite` (`LingXiaoCouplingBoltzXHermiteExt`, macroscopic moments).
+- **N-Solver & Nested Hierarchies**:
+  - `MultiRegionCoupledSimulation` composes `N` sibling edges with per-edge region masks, priority-based overlap arbitration, recursive 3-tier nesting, unified 4-phase AMR `regrid_coupled!`, and rank-independent checkpoint/restart.

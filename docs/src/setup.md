@@ -4,16 +4,31 @@ CurrentModule = LingXiaoCoupling
 
 # Setup, Configuration & Units
 
-## Installation & Optional Extensions
+## Installation & Symmetric Extensions
 
-`LingXiaoCoupling.jl` depends directly on `AMReX.jl`, `LingXiaoBase.jl`, `LingXiaoFluid.jl`, and `LingXiaoPIC.jl`. Support for the two Vlasov DG solvers is provided via standard Julia package extensions (`[weakdeps]`):
+`LingXiaoCoupling.jl` is a **pure-Julia coupling orchestrator** whose hard `[deps]` are strictly `LingXiaoBase`, `LingXiaoIO`, `PrecompileTools`, and `TimerOutputs`. Grid backends (`AMReX`), plasma solvers (`LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`), space-weather models (`Exosphere`, `IonosphereElectrodynamics`), and GPU kernels (`KernelAbstractions`, `Adapt`) are all loaded lazily via 17 symmetric package extensions (`[weakdeps]`):
 
-| Extension | Trigger Package | Exported Constructor |
+| Extension | Trigger Packages | Purpose |
 | :--- | :--- | :--- |
-| `LingXiaoCouplingBoltzXExt` | `using LingXiaoBoltzX` | [`CoupledMhdBoltzXSimulation`](@ref) |
-| `LingXiaoCouplingHermiteExt` | `using LingXiaoHermite` | [`CoupledMhdHermiteSimulation`](@ref) |
+| `LingXiaoCouplingAMReXExt` | `AMReX` | Shared-`AmrCore` grid backend, bitmasks, SDF weights, dynamic regions, load balancing |
+| `LingXiaoCouplingAMReXKAExt` | `AMReX`, `KernelAbstractions`, `Adapt` | Shared AMReX GPU descriptor cache, stream helpers, SDF/occupancy/cost kernels |
+| `LingXiaoCouplingFluidExt` | `AMReX`, `LingXiaoFluid` | Fluid lifecycle hooks, detectors, and all in-package `Fluid ↔ Fluid` coupling pairs |
+| `LingXiaoCouplingPICExt` | `AMReX`, `LingXiaoPIC` | PIC lifecycle hooks, `Hybrid ↔ FullPIC`, `FullPIC ↔ FullPIC`, and `Hybrid ↔ Hybrid` |
+| `LingXiaoCouplingBoltzXExt` | `AMReX`, `LingXiaoBoltzX` | `BoltzXSimulation` primary/secondary lifecycle & checkpoint hooks |
+| `LingXiaoCouplingHermiteExt` | `AMReX`, `LingXiaoHermite` | `HermiteSimulation` lifecycle & checkpoint hooks |
+| `LingXiaoCouplingFluidPICExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoPIC` | `Fluid ↔ Hybrid-PIC` and `Fluid ↔ Full-PIC` coupling |
+| `LingXiaoCouplingFluidBoltzXExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoBoltzX` | `Fluid ↔ BoltzX` coupling |
+| `LingXiaoCouplingFluidHermiteExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoHermite` | `Fluid ↔ Hermite` (incl. `Five/Six/TenMomentEq`) coupling |
+| `LingXiaoCouplingBoltzXPICExt` | `AMReX`, `LingXiaoBoltzX`, `LingXiaoPIC` | `BoltzX ↔ Full-PIC` coupling |
+| `LingXiaoCouplingBoltzXHermiteExt` | `AMReX`, `LingXiaoBoltzX`, `LingXiaoHermite` | Macroscopic-moment `BoltzX ↔ Hermite` coupling |
+| `LingXiaoCouplingExosphereExt` | `AMReX`, `Exosphere`, `LingXiaoFluid`, `LingXiaoPIC` | Non-double-counted Exosphere charge-neutral coupling |
+| `LingXiaoCouplingIonosphereExt` | `AMReX`, `IonosphereElectrodynamics`, `LingXiaoFluid`, `LingXiaoPIC` | Shared `IonosphereSolver` FAC/potential coupling |
+| `LingXiaoCouplingFluidPICKAExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoPIC`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ PIC` and fluid detectors |
+| `LingXiaoCouplingKAIonosphereExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoPIC`, `IonosphereElectrodynamics`, `KernelAbstractions`, `Adapt` | GPU kernels for coupled FAC extraction |
+| `LingXiaoCouplingFluidBoltzXKAExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoBoltzX`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ BoltzX` |
+| `LingXiaoCouplingFluidHermiteKAExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoHermite`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ Hermite` |
 
-Calling either constructor without first loading its trigger package throws a clear `MethodError` until `using LingXiaoBoltzX` or `using LingXiaoHermite` activates the extension.
+Pure-Julia users who load only `LingXiaoCoupling` never pull in `AMReX`, `LingXiaoFluid`, or `LingXiaoPIC`; single-solver users (e.g. `LingXiaoFluid` only, `LingXiaoPIC` only, or `LingXiaoBoltzX + LingXiaoHermite`) only activate the extensions matching the packages they import.
 
 ## Defining `CouplingRegion` Geometry
 
@@ -46,7 +61,7 @@ For convenience, coupled constructors also accept keyword arguments `pic_shapes 
 | `blend_width` | `0.0` | Cosine SDF ramp width inside active boundary ($\ge 0$). |
 | `subcycle_mode` | `:fixed` | `:fixed` (exactly `n_subcycles` steps per fluid `dt`) or `:auto` (CFL-limited via `compute_kinetic_dt`, floored at `n_subcycles` steps). |
 | `n_subcycles` | `1` | Minimum kinetic substeps per primary fluid step ($\ge 1$). |
-| `time_interp_mhd` | `true` | Linearly interpolate boundary/buffer MHD state between `t^n` and `t^{n+1}` during subcycling. |
+| `time_interp_mhd` | `true` | Linearly interpolate boundary/buffer primary state between `t^n` and `t^{n+1}` during subcycling. |
 | `buffer_refresh_interval` | `0` | Macro-step cadence for [`sync_fluid_to_kinetic_state!`](@ref) (`mode = :buffer`) after feedback (`0` = disabled). |
 | `init_region_only` | `false` | When `true`, populate PIC particles only in `active \| buffer` cells on initialization. |
 | `prune_exterior_particles` | `false` | When `true`, prune/refresh PIC particles outside `active \| buffer`. |
@@ -55,22 +70,12 @@ For convenience, coupled constructors also accept keyword arguments `pic_shapes 
 | `coupling_levels` | `:all` | `:all` (every AMR level in `min_coupling_level:finest_level`) or `:finest` (only `finest_level`). |
 | `min_coupling_level` | `0` | Lowest 0-based AMR level coupled when `coupling_levels === :all`. |
 | `sponge_rate` | `0.0` | Buffer relaxation weight $\in [0, 1]$ used by explicit EM damping / buffer pinning. |
+| `splitting` | `:lie` | Operator-splitting order (`:lie` or `:strang`). |
 
 ## Unit Systems & Bridge Overrides
 
-By default, every constructor calls [`build_unit_bridge`](@ref)`(fluid.units, secondary.units; primary_phys = fluid.phys, ...)` automatically:
+By default, every constructor calls [`build_unit_bridge`](@ref)`(primary.units, secondary.units; primary_phys = ..., ...)` automatically:
 
-- **Physical units**: Both `fluid` and the secondary solver must share the same reference length scale `L0` (`isapprox(u_p.L0, u_s.L0; rtol = 1e-6)`), except `HybridUnits` where SI factors divide directly.
-- **Dimensionless (`NormalizedUnits`)**: Automatic exact scaling factors are derived from `fluid.phys` (`c_light` for 5/6/10-moment systems, `sqrt(4π)` for PIC CGS-Gaussian, identity for BoltzX, and `wpe_wce` / `mass_ratio` for Hermite).
+- **Physical units**: Both solvers must share the same reference length scale `L0` (`isapprox(L_p, L_s; rtol = 1e-6)`).
+- **Dimensionless (`NormalizedUnits`)**: Automatic exact symmetric scaling factors are derived from solver kinds and physics (`c_light` for 5/6/10-moment systems, `sqrt(4π)` for PIC CGS-Gaussian, identity for BoltzX, and `wpe_wce` / `mass_ratio` for Hermite).
 - **Custom scaling**: Pass `unit_bridge = UnitBridge(; s_t = ..., ...)` to any coupled constructor to override automatic factors.
-
-Inspect the bridge and solver accessors at runtime:
-
-```julia
-ub = unit_bridge(sim)
-cfg = coupling_config(sim)
-reg = coupling_region(sim)
-f_solver = primary_solver(sim)
-k_solver = secondary_solver(sim)
-amr = shared_amr(sim)
-```

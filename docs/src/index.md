@@ -44,13 +44,18 @@ features:
 
 ## Supported Model Combinations
 
-| Primary Solver (`LingXiaoFluid`) | Secondary Solver | Coupling Constructor | Module Location | Demonstration |
+| Primary Solver | Secondary Solver | Coupling Constructor | Extension | Demonstration |
 | :--- | :--- | :--- | :--- | :--- |
-| `MhdEq`, `MhdPeEq`, `MhdAnisoPEq`, `MultiIonEq` | `LingXiaoPIC.HybridSimulation` | [`CoupledMhdPicSimulation`](@ref) | Core package | [Demo 1](examples/01_mhd_hybrid_pic.md) |
-| `MhdEq`–`MultiIonEq`, `FiveMomentEq`, `SixMomentEq`, `TenMomentEq` | `LingXiaoPIC.ImplicitPICSimulation` | [`CoupledMhdImplicitPicSimulation`](@ref) | Core package | [Demo 2](examples/02_multifluid_implicit_pic.md) |
-| `MhdEq`–`MultiIonEq`, `FiveMomentEq`, `SixMomentEq`, `TenMomentEq` | `LingXiaoPIC.ExplicitPICSimulation` | [`CoupledMhdExplicitPicSimulation`](@ref) | Core package | [Demo 3](examples/03_mhd_explicit_pic.md) |
-| `MhdEq`–`MultiIonEq` | `LingXiaoBoltzX.Simulation` | [`CoupledMhdBoltzXSimulation`](@ref) | `LingXiaoCouplingBoltzXExt` | [Demo 4](examples/04_mhd_boltzx_vlasov.md) |
-| `MhdEq`–`MultiIonEq` | `LingXiaoHermite.HermiteSimulation` | [`CoupledMhdHermiteSimulation`](@ref) | `LingXiaoCouplingHermiteExt` | [Demo 5](examples/05_mhd_hermite_vlasov.md) |
+| Any magnetized `LingXiaoFluid` eq | Any magnetized `LingXiaoFluid` eq (incl. `Mhd ↔ MhdPe/AnisoP/MultiSpecies`, `5↔6↔10-Moment`, `MultiIon ↔ 5/6/10-Moment`, reversed fidelity) | [`CoupledFluidSimulation`](@ref) | `LingXiaoCouplingFluidExt` | — |
+| `HybridSimulation` / `ImplicitPIC` / `ExplicitPIC` | `HybridSimulation` / `ImplicitPIC` / `ExplicitPIC` (incl. `Implicit ↔ Explicit` both ways & homogeneous pairs) | [`CoupledSimulation`](@ref) | `LingXiaoCouplingPICExt` | — |
+| `MhdEq`, `MhdPeEq`, `MhdAnisoPEq`, `MultiIonEq` | `LingXiaoPIC.HybridSimulation` | [`CoupledMhdPicSimulation`](@ref) | `LingXiaoCouplingFluidPICExt` | [Demo 1](examples/01_mhd_hybrid_pic.md) |
+| `MhdEq`–`MultiIonEq`, `FiveMomentEq`, `SixMomentEq`, `TenMomentEq` | `LingXiaoPIC.ImplicitPICSimulation` | [`CoupledMhdImplicitPicSimulation`](@ref) | `LingXiaoCouplingFluidPICExt` | [Demo 2](examples/02_multifluid_implicit_pic.md) |
+| `MhdEq`–`MultiIonEq`, `FiveMomentEq`, `SixMomentEq`, `TenMomentEq` | `LingXiaoPIC.ExplicitPICSimulation` | [`CoupledMhdExplicitPicSimulation`](@ref) | `LingXiaoCouplingFluidPICExt` | [Demo 3](examples/03_mhd_explicit_pic.md) |
+| `MhdEq`–`MultiIonEq` | `LingXiaoBoltzX.Simulation` | [`CoupledMhdBoltzXSimulation`](@ref) | `LingXiaoCouplingFluidBoltzXExt` | [Demo 4](examples/04_mhd_boltzx_vlasov.md) |
+| `MhdEq`–`MultiIonEq`, `FiveMomentEq`, `SixMomentEq`, `TenMomentEq` | `LingXiaoHermite.HermiteSimulation` | [`CoupledMhdHermiteSimulation`](@ref) | `LingXiaoCouplingFluidHermiteExt` | [Demo 5](examples/05_mhd_hermite_vlasov.md) |
+| `LingXiaoBoltzX.Simulation` | `ImplicitPIC` / `ExplicitPIC` | [`CoupledSimulation`](@ref) | `LingXiaoCouplingBoltzXPICExt` | — |
+| `LingXiaoBoltzX.Simulation` | `LingXiaoHermite.HermiteSimulation` | [`CoupledSimulation`](@ref) | `LingXiaoCouplingBoltzXHermiteExt` | — |
+| N-solver / 3-tier nested hierarchy | Multiple embedded edges + optional child | [`MultiRegionCoupledSimulation`](@ref) | Core + active solver extensions | — |
 
 ## Minimal Quick Start
 
