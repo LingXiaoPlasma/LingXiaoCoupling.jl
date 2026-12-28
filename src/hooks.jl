@@ -80,7 +80,6 @@ function _matches_grid_layout end
 end
 
 @inline _is_gpu_grid(::Any)::Bool = false
-@inline _is_gpu_mf(::Any)::Bool = false
 
 # For couplings that loop over cells on the host and have no KernelAbstractions path: on a
 # GPU grid those loops would dereference device pointers.
@@ -107,7 +106,6 @@ const _DYN_NEW_CELL_BIT = Bit.iDynNewCell_
 function _snapshot_kinetic_occupancy end
 function _tag_new_cells_bit! end
 function _clear_new_cells_bit! end
-function _fill_sdf_weights_fab! end
 function interp_state end
 
 # ------------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-# GPU descriptor caching, stream serialization, and non-isbits B0 pre-tabulation
+# GPU unit bridge, non-isbits B0 pre-tabulation, and batched cell indexing
 
 const _FT = AMReX.AMREX_REAL_TYPE
 
@@ -26,50 +26,7 @@ end
     )
 end
 
-const _MF_DESC_CACHE = WeakKeyDict{Any, Any}()
 const _B0_MF_CACHE = WeakKeyDict{Any, Any}()
-const _IN_GPU_STREAM = Ref{Bool}(false)
-
-function _get_desc(mf)
-    if mf isa AMReX.JlMultiFabAllocated || mf isa AMReX.JliMultiFabAllocated
-        cached = get(_MF_DESC_CACHE, mf, nothing)
-        cached !== nothing && return cached::AMReX.BatchedMFDescriptor
-        desc = AMReX.batched_mf_descriptor(mf)
-        _MF_DESC_CACHE[mf] = desc
-        return desc
-    end
-    return AMReX.batched_mf_descriptor(mf)
-end
-
-@inline function _with_ext_stream(f::F) where {F}
-    if _IN_GPU_STREAM[]
-        return f()
-    end
-    _IN_GPU_STREAM[] = true
-    try
-        return AMReX.with_julia_stream(f; sync_on_exit = true)
-    finally
-        _IN_GPU_STREAM[] = false
-    end
-end
-
-@inline function _choose_wg(mx::Int, my::Int, mzf::Int; max_threads::Int = 128)::NTuple{3, Int}
-    nx = clamp(mx, 1, 32)
-    rem_y = max(1, max_threads ÷ nx)
-    ny = clamp(my, 1, min(8, rem_y))
-    nz = clamp(mzf, 1, max(1, max_threads ÷ (nx * ny)))
-    return (nx, ny, nz)
-end
-
-function _gid_to_fab_map(mf)::Dict{Int, Int}
-    raw = AMReX._collect_raw_fab_batch(mf)
-    d = Dict{Int, Int}()
-    sizehint!(d, length(raw))
-    @inbounds for idx in eachindex(raw)
-        d[Int(raw[idx].gid)] = idx
-    end
-    return d
-end
 
 @inline function _needs_tabulated_b0(phys)::Bool
     has_b0(phys) || return false
@@ -115,12 +72,12 @@ end
 function _device_b0_args(fluid::FluidSolver, lev::Int, fallback_mf)
     phys = fluid.phys
     if !has_b0(phys)
-        return (false, false, LF._to_precision(_FT, phys), _get_desc(fallback_mf))
+        return (false, false, LF._to_precision(_FT, phys), amrex_mf_descriptor(fallback_mf))
     elseif _needs_tabulated_b0(phys)
         tab_mf = _get_fluid_tabulated_b0_mf(fluid, lev)
-        return (true, true, nothing, _get_desc(tab_mf))
+        return (true, true, nothing, amrex_mf_descriptor(tab_mf))
     end
-    return (true, false, LF._to_precision(_FT, phys), _get_desc(fallback_mf))
+    return (true, false, LF._to_precision(_FT, phys), amrex_mf_descriptor(fallback_mf))
 end
 
 @inline function _eval_fluid_b0_dev(
@@ -152,20 +109,4 @@ end
     fab_idx = (K_fab - 1) ÷ max_nz + 1
     k0 = (K_fab - 1) % max_nz
     return (fab_idx, I, J, k0)
-end
-
-@inline function _launch_batched!(
-        kernel_fn,
-        backend,
-        desc::AMReX.BatchedMFDescriptor,
-        args...,
-    )
-    nfab = desc.n_fabs
-    mx = Int(desc.max_valid_dims[1])
-    my = Int(desc.max_valid_dims[2])
-    mz = Int(desc.max_valid_dims[3])
-    (nfab > 0 && mx > 0 && my > 0 && mz > 0) || return nothing
-    wg = _choose_wg(mx, my, mz)
-    kernel_fn(backend, wg)(args..., mz; ndrange = (mx, my, mz * nfab))
-    return nothing
 end

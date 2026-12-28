@@ -2,7 +2,7 @@ module LingXiaoCouplingFluidHermiteKAExt
 
 using KernelAbstractions: KernelAbstractions, @index, @kernel, @localmem, @synchronize
 using AMReX: AMReX
-using LingXiaoBase: Bit
+using LingXiaoBase: Bit, _choose_wg, _launch_batched_3d!, amrex_mf_descriptor, with_amrex_stream
 using LingXiaoFluid: LingXiaoFluid, AbstractSingleFluidMhd, FluidSolver, MhdMultiSpeciesEq, MultiIonEq, cell_center,
     eval_b0, has_b0, iBx, iBy, iBz, iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidRho,
     iP, iPe, iPpar, iRho, iRhoUx, iRhoUy, iRhoUz, iSp0, nspecies, use_aniso, use_pe
@@ -44,40 +44,7 @@ end
     )
 end
 
-const _MF_DESC_CACHE = WeakKeyDict{Any, Any}()
 const _B0_MF_CACHE = WeakKeyDict{Any, Any}()
-const _IN_GPU_STREAM = Ref{Bool}(false)
-
-function _get_desc(mf)
-    if mf isa AMReX.JlMultiFabAllocated || mf isa AMReX.JliMultiFabAllocated
-        cached = get(_MF_DESC_CACHE, mf, nothing)
-        cached !== nothing && return cached::AMReX.BatchedMFDescriptor
-        desc = AMReX.batched_mf_descriptor(mf)
-        _MF_DESC_CACHE[mf] = desc
-        return desc
-    end
-    return AMReX.batched_mf_descriptor(mf)
-end
-
-@inline function _with_ext_stream(f::F) where {F}
-    if _IN_GPU_STREAM[]
-        return f()
-    end
-    _IN_GPU_STREAM[] = true
-    try
-        return AMReX.with_julia_stream(f; sync_on_exit = true)
-    finally
-        _IN_GPU_STREAM[] = false
-    end
-end
-
-@inline function _choose_wg(mx::Int, my::Int, mzf::Int; max_threads::Int = 128)::NTuple{3, Int}
-    nx = clamp(mx, 1, 32)
-    rem_y = max(1, max_threads ÷ nx)
-    ny = clamp(my, 1, min(8, rem_y))
-    nz = clamp(mzf, 1, max(1, max_threads ÷ (nx * ny)))
-    return (nx, ny, nz)
-end
 
 function _gid_to_fab_map(mf)::Dict{Int, Int}
     raw = AMReX._collect_raw_fab_batch(mf)
@@ -93,17 +60,6 @@ end
     fab_idx = (K_fab - 1) ÷ max_nz + 1
     k0 = (K_fab - 1) % max_nz
     return (fab_idx, I, J, k0)
-end
-
-@inline function _launch_batched!(kernel_fn, backend, desc::AMReX.BatchedMFDescriptor, args...)
-    nfab = desc.n_fabs
-    mx = Int(desc.max_valid_dims[1])
-    my = Int(desc.max_valid_dims[2])
-    mz = Int(desc.max_valid_dims[3])
-    (nfab > 0 && mx > 0 && my > 0 && mz > 0) || return nothing
-    wg = _choose_wg(mx, my, mz)
-    kernel_fn(backend, wg)(args..., mz; ndrange = (mx, my, mz * nfab))
-    return nothing
 end
 
 function _get_fluid_tabulated_b0_mf(fluid::FluidSolver, lev::Int)
@@ -150,12 +106,12 @@ end
 function _device_b0_args(fluid::FluidSolver, lev::Int, fallback_mf)
     phys = fluid.phys
     if !has_b0(phys)
-        return (false, false, LF._to_precision(_FT, phys), _get_desc(fallback_mf))
+        return (false, false, LF._to_precision(_FT, phys), amrex_mf_descriptor(fallback_mf))
     elseif _needs_tabulated_b0(phys)
         tab_mf = _get_fluid_tabulated_b0_mf(fluid, lev)
-        return (true, true, nothing, _get_desc(tab_mf))
+        return (true, true, nothing, amrex_mf_descriptor(tab_mf))
     end
-    return (true, false, LF._to_precision(_FT, phys), _get_desc(fallback_mf))
+    return (true, false, LF._to_precision(_FT, phys), amrex_mf_descriptor(fallback_mf))
 end
 
 @inline function _eval_fluid_b0_dev(
@@ -311,11 +267,11 @@ function _gpu_auto_hermite_vth_max(
         mass_ratio::Float64,
     )::NTuple{2, Float64} where {Eq}
     src = fluid.state_new[coupling_level + 1]
-    d_u1 = _get_desc(src)
+    d_u1 = amrex_mf_descriptor(src)
     d_u1.n_fabs == 0 && return (0.0, 0.0)
     backend = KA.get_backend(d_u1.entries)
     out_dev = KA.zeros(backend, Float64, 2, d_u1.n_fabs)
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         _auto_hermite_vth_max_kernel!(backend, (256, 1))(
             out_dev, d_u1.entries, Eq, bridge.s_rho, bridge.s_P, cfg.Te_Ti_ratio, mass_ratio;
             ndrange = (256, d_u1.n_fabs),
@@ -428,34 +384,25 @@ function _gpu_fill_hermite_em_ghosts_from_fluid!(
     nn = hgrid.P^ND
     is_f2d = (ND <= 2)
 
-    d_ex = _get_desc(fields.Ex)
+    d_ex = amrex_mf_descriptor(fields.Ex)
     d_ex.n_fabs == 0 && return nothing
-    d_ey = _get_desc(fields.Ey)
-    d_ez = _get_desc(fields.Ez)
-    d_bx = _get_desc(fields.Bx)
-    d_by = _get_desc(fields.By)
-    d_bz = _get_desc(fields.Bz)
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
+    d_ey = amrex_mf_descriptor(fields.Ey)
+    d_ez = amrex_mf_descriptor(fields.Ez)
+    d_bx = amrex_mf_descriptor(fields.Bx)
+    d_by = amrex_mf_descriptor(fields.By)
+    d_bz = amrex_mf_descriptor(fields.Bz)
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, src_u1)
-    backend = KA.get_backend(d_ex.entries)
-
-    sx = Int(d_ex.max_valid_dims[1]) + 2
-    sy = Int(d_ex.max_valid_dims[2]) + (ND >= 2 ? 2 : 0)
-    sz = Int(d_ex.max_valid_dims[3]) + (ND == 3 ? 2 : 0)
-    (sx > 0 && sy > 0 && sz > 0) || return nothing
-    wg = _choose_wg(sx, sy, sz)
-
-    _with_ext_stream() do
-        _fill_hermite_em_ghosts_kernel!(backend, wg)(
-            d_ex.entries, d_ey.entries, d_ez.entries,
-            d_bx.entries, d_by.entries, d_bz.entries,
-            d_u1.entries, d_u0.entries, d_b0tab.entries,
-            plo, dx, phys_dev, Eq, _gpu_bridge(_FT, bridge), _FT(t_frac), has_snap, has_fb0, use_tab_b0,
-            nn, is_f2d, Val(ND), sz;
-            ndrange = (sx, sy, sz * d_ex.n_fabs),
-        )
-    end
+    _launch_batched_3d!(
+        _fill_hermite_em_ghosts_kernel!, fields.Ex,
+        d_ex.entries, d_ey.entries, d_ez.entries,
+        d_bx.entries, d_by.entries, d_bz.entries,
+        d_u1.entries, d_u0.entries, d_b0tab.entries,
+        plo, dx, phys_dev, Eq, _gpu_bridge(_FT, bridge), _FT(t_frac), has_snap, has_fb0, use_tab_b0,
+        nn, is_f2d, Val(ND);
+        nghost = (1, Int(ND >= 2), Int(ND == 3)),
+    )
     return nothing
 end
 
@@ -539,29 +486,26 @@ function _gpu_write_hermite_exterior_em_from_fluid!(
     nn = hgrid.P^ND
     is_f2d = (ND <= 2)
 
-    d_ex = _get_desc(hermite.fields.Ex)
+    d_ex = amrex_mf_descriptor(hermite.fields.Ex)
     d_ex.n_fabs == 0 && return nothing
-    d_ey = _get_desc(hermite.fields.Ey)
-    d_ez = _get_desc(hermite.fields.Ez)
-    d_bx = _get_desc(hermite.fields.Bx)
-    d_by = _get_desc(hermite.fields.By)
-    d_bz = _get_desc(hermite.fields.Bz)
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
+    d_ey = amrex_mf_descriptor(hermite.fields.Ey)
+    d_ez = amrex_mf_descriptor(hermite.fields.Ez)
+    d_bx = amrex_mf_descriptor(hermite.fields.Bx)
+    d_by = amrex_mf_descriptor(hermite.fields.By)
+    d_bz = amrex_mf_descriptor(hermite.fields.Bz)
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, src_u1)
-    backend = KA.get_backend(d_ex.entries)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _write_hermite_exterior_em_kernel!, backend, d_ex,
-            d_ex.entries, d_ey.entries, d_ez.entries,
-            d_bx.entries, d_by.entries, d_bz.entries,
-            d_u1.entries, d_u0.entries, d_cs.entries, d_b0tab.entries,
-            plo, dx, phys_dev, Eq, _gpu_bridge(_FT, bridge), _FT(t_frac), has_snap, has_fb0, use_tab_b0,
-            overwrite_all, nn, is_f2d,
-        )
-    end
+    _launch_batched_3d!(
+        _write_hermite_exterior_em_kernel!, hermite.fields.Ex,
+        d_ex.entries, d_ey.entries, d_ez.entries,
+        d_bx.entries, d_by.entries, d_bz.entries,
+        d_u1.entries, d_u0.entries, d_cs.entries, d_b0tab.entries,
+        plo, dx, phys_dev, Eq, _gpu_bridge(_FT, bridge), _FT(t_frac), has_snap, has_fb0, use_tab_b0,
+        overwrite_all, nn, is_f2d,
+    )
     return nothing
 end
 
@@ -796,14 +740,14 @@ function _gpu_sync_fluid_to_hermite_state!(
     pred_kind = mode === :init ? 0 : (mode === :buffer ? 1 : (mode === :dyn_new ? 3 : ((mode === :active || mode === :newly_active) ? 2 : throw(ArgumentError("Unknown state sync mode $(repr(mode)).")))))
     Eq = LC._fluid_eq_type(fluid)
 
-    d_u1 = _get_desc(src_u1)
+    d_u1 = amrex_mf_descriptor(src_u1)
     d_u1.n_fabs == 0 && return nothing
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
     gid_map = _gid_to_fab_map(src_u1)
     backend = KA.get_backend(d_u1.entries)
 
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         for st in hsim.species_states
             sp = st.species
             Mx, My, Mz = sp.M
@@ -952,9 +896,9 @@ function _gpu_fill_hermite_uncovered_traces!(
     ux_b, uy_b, uz_b = Float64(sp.u[1]), Float64(sp.u[2]), Float64(sp.u[3])
     ax, ay, az = Float64(sp.alpha[1]), Float64(sp.alpha[2]), Float64(sp.alpha[3])
 
-    d_u1 = _get_desc(src_u1)
+    d_u1 = amrex_mf_descriptor(src_u1)
     d_u1.n_fabs == 0 && return nothing
-    d_u0 = _get_desc(src_u0)
+    d_u0 = amrex_mf_descriptor(src_u0)
     gid_map = _gid_to_fab_map(src_u1)
     backend = KA.get_backend(d_u1.entries)
 
@@ -986,7 +930,7 @@ function _gpu_fill_hermite_uncovered_traces!(
         built
     end
 
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         for (p_idx, ax_id, is_hi, t1_dev, t2_dev, n_items) in dev_groups
             patch = sp_state.patches[p_idx]
             fab_idx = gid_map[patch.grid_idx]
@@ -1089,20 +1033,20 @@ function _gpu_mask_hermite_rhs!(
     nn = hsim.fields.n_nodes
     is_f2d = (ND <= 2)
 
-    d_rex = _get_desc(hsim.fields.rhs_Ex)
+    d_rex = amrex_mf_descriptor(hsim.fields.rhs_Ex)
     d_rex.n_fabs == 0 && return nothing
-    d_rey = _get_desc(hsim.fields.rhs_Ey)
-    d_rez = _get_desc(hsim.fields.rhs_Ez)
-    d_rbx = _get_desc(hsim.fields.rhs_Bx)
-    d_rby = _get_desc(hsim.fields.rhs_By)
-    d_rbz = _get_desc(hsim.fields.rhs_Bz)
-    d_cs = _get_desc(cs)
+    d_rey = amrex_mf_descriptor(hsim.fields.rhs_Ey)
+    d_rez = amrex_mf_descriptor(hsim.fields.rhs_Ez)
+    d_rbx = amrex_mf_descriptor(hsim.fields.rhs_Bx)
+    d_rby = amrex_mf_descriptor(hsim.fields.rhs_By)
+    d_rbz = amrex_mf_descriptor(hsim.fields.rhs_Bz)
+    d_cs = amrex_mf_descriptor(cs)
     gid_map = _gid_to_fab_map(cs)
     backend = KA.get_backend(d_rex.entries)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _mask_hermite_fields_rhs_kernel!, backend, d_rex,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _mask_hermite_fields_rhs_kernel!, hsim.fields.rhs_Ex,
             d_rex.entries, d_rey.entries, d_rez.entries,
             d_rbx.entries, d_rby.entries, d_rbz.entries,
             d_cs.entries, _FT, nn, is_f2d,
@@ -1385,39 +1329,36 @@ function _gpu_sync_hermite_to_fluid_lev!(
     P = hgrid.P
     w_tup = ntuple(q -> _FT(hsim.basis_f64.w[q]), Val(P))
 
-    d_u = _get_desc(u_mf)
+    d_u = amrex_mf_descriptor(u_mf)
     d_u.n_fabs == 0 && return nothing
-    d_cs = _get_desc(cs)
-    d_w = _get_desc(sdf_mf)
-    d_rho = _get_desc(state.mom_rho)
-    d_mx = _get_desc(state.mom_mx)
-    d_my = _get_desc(state.mom_my)
-    d_mz = _get_desc(state.mom_mz)
-    d_pxx = _get_desc(state.mom_pxx)
-    d_pyy = _get_desc(state.mom_pyy)
-    d_pzz = _get_desc(state.mom_pzz)
-    d_pxy = _get_desc(state.mom_pxy)
-    d_pxz = _get_desc(state.mom_pxz)
-    d_pyz = _get_desc(state.mom_pyz)
-    d_pe = _get_desc(state.mom_pe)
-    d_bx = _get_desc(hsim.fields.Bx)
-    d_by = _get_desc(hsim.fields.By)
-    d_bz = _get_desc(hsim.fields.Bz)
+    d_cs = amrex_mf_descriptor(cs)
+    d_w = amrex_mf_descriptor(sdf_mf)
+    d_rho = amrex_mf_descriptor(state.mom_rho)
+    d_mx = amrex_mf_descriptor(state.mom_mx)
+    d_my = amrex_mf_descriptor(state.mom_my)
+    d_mz = amrex_mf_descriptor(state.mom_mz)
+    d_pxx = amrex_mf_descriptor(state.mom_pxx)
+    d_pyy = amrex_mf_descriptor(state.mom_pyy)
+    d_pzz = amrex_mf_descriptor(state.mom_pzz)
+    d_pxy = amrex_mf_descriptor(state.mom_pxy)
+    d_pxz = amrex_mf_descriptor(state.mom_pxz)
+    d_pyz = amrex_mf_descriptor(state.mom_pyz)
+    d_pe = amrex_mf_descriptor(state.mom_pe)
+    d_bx = amrex_mf_descriptor(hsim.fields.Bx)
+    d_by = amrex_mf_descriptor(hsim.fields.By)
+    d_bz = amrex_mf_descriptor(hsim.fields.Bz)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, u_mf)
-    backend = KA.get_backend(d_u.entries)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _sync_hermite_to_fluid_kernel!, backend, d_u,
-            d_u.entries, d_cs.entries, d_w.entries,
-            d_rho.entries, d_mx.entries, d_my.entries, d_mz.entries,
-            d_pxx.entries, d_pyy.entries, d_pzz.entries,
-            d_pxy.entries, d_pxz.entries, d_pyz.entries, d_pe.entries,
-            d_bx.entries, d_by.entries, d_bz.entries, d_b0tab.entries,
-            w_tup, plo, dx, phys_dev, Eq, Val(ND), _gpu_bridge(_FT, bridge), _FT(alpha_f),
-            has_fb0, use_tab_b0, has_blend, aniso, is_f2d,
-        )
-    end
+    _launch_batched_3d!(
+        _sync_hermite_to_fluid_kernel!, u_mf,
+        d_u.entries, d_cs.entries, d_w.entries,
+        d_rho.entries, d_mx.entries, d_my.entries, d_mz.entries,
+        d_pxx.entries, d_pyy.entries, d_pzz.entries,
+        d_pxy.entries, d_pxz.entries, d_pyz.entries, d_pe.entries,
+        d_bx.entries, d_by.entries, d_bz.entries, d_b0tab.entries,
+        w_tup, plo, dx, phys_dev, Eq, Val(ND), _gpu_bridge(_FT, bridge), _FT(alpha_f),
+        has_fb0, use_tab_b0, has_blend, aniso, is_f2d,
+    )
     return nothing
 end
 
@@ -1490,14 +1431,14 @@ function _gpu_copy_species_C_overlap!(
         nc = c1 - c0 + 1
         old_mf = AMReX.MultiFab(old_ba, old_dm, nc, 0)
         new_mf = AMReX.MultiFab(new_ba, new_dm, nc, 0)
-        d_old = _get_desc(old_mf)
-        d_new = _get_desc(new_mf)
+        d_old = amrex_mf_descriptor(old_mf)
+        d_new = amrex_mf_descriptor(new_mf)
         old_gmap = _gid_to_fab_map(old_mf)
         new_gmap = _gid_to_fab_map(new_mf)
         backend = d_new.n_fabs > 0 ? KA.get_backend(d_new.entries) :
                   (d_old.n_fabs > 0 ? KA.get_backend(d_old.entries) : KA.CPU())
 
-        _with_ext_stream() do
+        with_amrex_stream(; sync_on_exit = true) do
             for (gidx, fab_idx) in old_gmap
                 p = old_patches[old_pmap[gidx]]
                 nx, ny, nz = length(p.rx), length(p.ry), length(p.rz)

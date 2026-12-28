@@ -77,7 +77,7 @@ function _gpu_sync_newly_activated_hybrid_fields!(
     te_ti = _FT(cfg.Te_Ti_ratio)
     new_bit = Int(LC._DYN_NEW_CELL_BIT)
 
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             src = fluid.state_new[lev + 1]
             cs = pic.grid.cell_status[lev + 1]
@@ -87,17 +87,16 @@ function _gpu_sync_newly_activated_hybrid_fields!(
             plo = _FT.(AMReX.prob_lo(fluid.grid, lev))
             dx = _FT.(AMReX.cell_size(fluid.grid, lev))
 
-            d_cb = _get_desc(cB)
+            d_cb = amrex_mf_descriptor(cB)
             d_cb.n_fabs == 0 && continue
-            d_cpe = _get_desc(cPe)
-            d_u = _get_desc(src)
-            d_cs = _get_desc(cs)
-            d_pb0 = _get_desc(pb0)
+            d_cpe = amrex_mf_descriptor(cPe)
+            d_u = amrex_mf_descriptor(src)
+            d_cs = amrex_mf_descriptor(cs)
+            d_pb0 = amrex_mf_descriptor(pb0)
             has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, cB)
-            backend = KA.get_backend(d_cb.entries)
 
-            _launch_batched!(
-                _sync_new_hybrid_fields_kernel!, backend, d_cb,
+            _launch_batched_3d!(
+                _sync_new_hybrid_fields_kernel!, cB,
                 d_cb.entries, d_cpe.entries, d_u.entries, d_cs.entries,
                 d_pb0.entries, d_b0tab.entries, plo, dx, phys_dev, Eq, new_bit,
                 has_fb0, use_tab_b0, has_pb0, use_pe_eq, s_B, s_P, te_ti,
@@ -361,12 +360,12 @@ function _gpu_detect_kinetic_boxes_local!(
     check_leaf = det_lev < (nlev - 1)
 
     if !(detector isa FunctionDetector) && isbitstype(typeof(detector)) && !has_b0(fluid.phys)
-        d_u = _get_desc(mf)
+        d_u = amrex_mf_descriptor(mf)
         d_u.n_fabs == 0 && return nothing
-        d_cs = _get_desc(cs)
+        d_cs = amrex_mf_descriptor(cs)
         backend = KA.get_backend(d_u.entries)
         out_dev = KA.zeros(backend, Int32, 7, d_u.n_fabs)
-        _with_ext_stream() do
+        with_amrex_stream(; sync_on_exit = true) do
             _detect_fab_bounds_kernel!(backend, (256, 1))(
                 out_dev, d_u.entries, d_cs.entries, detector, Eq, dx, ndim, check_leaf;
                 ndrange = (256, d_u.n_fabs),

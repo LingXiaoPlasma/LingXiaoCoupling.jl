@@ -68,4 +68,41 @@ end
         @test any(<(2.0), sharp)
         @test blended ≈ 3.0 .+ w .* (sharp .- 3.0) rtol = 1.0e-12
     end
+
+    @testset "SDF weights follow the cosine ramp" begin
+        g = _region_test_fluid().grid
+        box = BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0))
+        weights(shape, bw) = _valid_cells(
+            compute_sdf_weights!([AMReX.allocate_cell_mf(g, 0, 1, 0)], g, CouplingRegion(shape; blend_width = bw))[1], 1,
+        )
+        # Depth of cell center `x` inside the box along one axis
+        depth(x) = 0.25 - abs(x - 0.5)
+        ramp(d) = d <= 0 ? 0.0 : d >= 0.125 ? 1.0 : 0.5 * (1 - cospi(d / 0.125))
+        expected = Float64[]
+        AMReX.each_fab(g.cell_status[1]; tiling = false) do _, vbx, _
+            rx, ry, _ = AMReX.bounds(vbx)
+            append!(expected, ramp(min(depth((i + 0.5) / 16), depth((j + 0.5) / 16))) for i in rx, j in ry)
+        end
+        @test weights(box, 0.125) ≈ expected atol = 1.0e-14
+        @test weights(box, 0.0) == Float64.(expected .> 0)
+        @test weights(DynamicRegionShape([box]), 0.125) == weights(box, 0.125)
+        @test all(iszero, weights((), 0.125))
+    end
+
+    @testset "New-cell bit marks only newly covered cells" begin
+        g = _region_test_fluid().grid
+        mark!(hi) = mark_coupling_region!(g.cell_status, g, CouplingRegion(BoxShape((0.25, 0.25, -1.0), (hi, hi, 2.0))))
+        in_region() = Bit.is_kinetic_active.(Int32.(_valid_cells(g.cell_status[1], 1)))
+        is_new() = Bit.is_dyn_new_cell.(Int32.(_valid_cells(g.cell_status[1], 1)))
+        mark!(0.5)
+        old = in_region()
+        occ = LingXiaoCoupling._snapshot_kinetic_occupancy(g)
+        mark!(0.75)
+        LingXiaoCoupling._tag_new_cells_bit!(g.cell_status, occ)
+        @test count(is_new()) == 8^2 - 4^2
+        @test is_new() == in_region() .& .!old
+        LingXiaoCoupling._clear_new_cells_bit!(g.cell_status)
+        @test !any(is_new())
+        @test count(in_region()) == 8^2
+    end
 end

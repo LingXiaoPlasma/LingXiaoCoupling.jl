@@ -2,7 +2,7 @@ module LingXiaoCouplingFluidBoltzXKAExt
 
 using KernelAbstractions: KernelAbstractions, @index, @kernel
 using AMReX: AMReX
-using LingXiaoBase: Bit
+using LingXiaoBase: Bit, _launch_batched_3d!, amrex_mf_descriptor, with_amrex_stream
 using LingXiaoBoltzX: Simulation as BoltzXSimulation, fill_field_ghosts!
 using LingXiaoFluid: LingXiaoFluid, FluidSolver, MultiIonEq, cell_center, eval_b0, has_b0, iBx, iBy, iBz,
     iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidRho, nfluid, use_aniso
@@ -42,56 +42,12 @@ end
     )
 end
 
-const _MF_DESC_CACHE = WeakKeyDict{Any, Any}()
 const _B0_MF_CACHE = WeakKeyDict{Any, Any}()
-const _IN_GPU_STREAM = Ref{Bool}(false)
-
-function _get_desc(mf)
-    if mf isa AMReX.JlMultiFabAllocated || mf isa AMReX.JliMultiFabAllocated
-        cached = get(_MF_DESC_CACHE, mf, nothing)
-        cached !== nothing && return cached::AMReX.BatchedMFDescriptor
-        desc = AMReX.batched_mf_descriptor(mf)
-        _MF_DESC_CACHE[mf] = desc
-        return desc
-    end
-    return AMReX.batched_mf_descriptor(mf)
-end
-
-@inline function _with_ext_stream(f::F) where {F}
-    if _IN_GPU_STREAM[]
-        return f()
-    end
-    _IN_GPU_STREAM[] = true
-    try
-        return AMReX.with_julia_stream(f; sync_on_exit = true)
-    finally
-        _IN_GPU_STREAM[] = false
-    end
-end
-
-@inline function _choose_wg(mx::Int, my::Int, mzf::Int; max_threads::Int = 128)::NTuple{3, Int}
-    nx = clamp(mx, 1, 32)
-    rem_y = max(1, max_threads ÷ nx)
-    ny = clamp(my, 1, min(8, rem_y))
-    nz = clamp(mzf, 1, max(1, max_threads ÷ (nx * ny)))
-    return (nx, ny, nz)
-end
 
 @inline function _batched_cell_coords(I::Int, J::Int, K_fab::Int, max_nz::Int)
     fab_idx = (K_fab - 1) ÷ max_nz + 1
     k0 = (K_fab - 1) % max_nz
     return (fab_idx, I, J, k0)
-end
-
-@inline function _launch_batched!(kernel_fn, backend, desc::AMReX.BatchedMFDescriptor, args...)
-    nfab = desc.n_fabs
-    mx = Int(desc.max_valid_dims[1])
-    my = Int(desc.max_valid_dims[2])
-    mz = Int(desc.max_valid_dims[3])
-    (nfab > 0 && mx > 0 && my > 0 && mz > 0) || return nothing
-    wg = _choose_wg(mx, my, mz)
-    kernel_fn(backend, wg)(args..., mz; ndrange = (mx, my, mz * nfab))
-    return nothing
 end
 
 function _get_fluid_tabulated_b0_mf(fluid::FluidSolver, lev::Int)
@@ -138,12 +94,12 @@ end
 function _device_b0_args(fluid::FluidSolver, lev::Int, fallback_mf)
     phys = fluid.phys
     if !has_b0(phys)
-        return (false, false, LF._to_precision(_FT, phys), _get_desc(fallback_mf))
+        return (false, false, LF._to_precision(_FT, phys), amrex_mf_descriptor(fallback_mf))
     elseif _needs_tabulated_b0(phys)
         tab_mf = _get_fluid_tabulated_b0_mf(fluid, lev)
-        return (true, true, nothing, _get_desc(tab_mf))
+        return (true, true, nothing, amrex_mf_descriptor(tab_mf))
     end
-    return (true, false, LF._to_precision(_FT, phys), _get_desc(fallback_mf))
+    return (true, false, LF._to_precision(_FT, phys), amrex_mf_descriptor(fallback_mf))
 end
 
 @inline function _eval_fluid_b0_dev(
@@ -401,21 +357,20 @@ function _gpu_fill_boltzx_moments_from_fluid_lev!(
     xi_tup = ntuple(q -> _FT(vlasov.basis_f64.ξ[q]), Val(P))
     set_pe = (vlasov.electron_model === :pe)
 
-    d_n = _get_desc(vlasov.fields.n[L])
+    d_n = amrex_mf_descriptor(vlasov.fields.n[L])
     d_n.n_fabs == 0 && return nothing
-    d_ux = _get_desc(vlasov.fields.ux[L])
-    d_uy = _get_desc(vlasov.fields.uy[L])
-    d_uz = _get_desc(vlasov.fields.uz[L])
-    d_pe = set_pe ? _get_desc(vlasov.fields.Pe[L]) : d_n
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
-    backend = KA.get_backend(d_n.entries)
+    d_ux = amrex_mf_descriptor(vlasov.fields.ux[L])
+    d_uy = amrex_mf_descriptor(vlasov.fields.uy[L])
+    d_uz = amrex_mf_descriptor(vlasov.fields.uz[L])
+    d_pe = set_pe ? amrex_mf_descriptor(vlasov.fields.Pe[L]) : d_n
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
     geom = AMReX.geometry(vgrid, lev)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _fill_boltzx_moments_kernel!, backend, d_n,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _fill_boltzx_moments_kernel!, vlasov.fields.n[L],
             d_n.entries, d_ux.entries, d_uy.entries, d_uz.entries, d_pe.entries,
             d_u1.entries, d_u0.entries, d_cs.entries,
             xi_tup, Eq, Val(ND),
@@ -570,23 +525,22 @@ function _gpu_fill_boltzx_B_from_fluid_lev!(
     plo = _FT.(AMReX.prob_lo(fgrid, lev))
     dx = _FT.(AMReX.cell_size(fgrid, lev))
 
-    d_bx = _get_desc(vlasov.fields.Bx[L])
+    d_bx = amrex_mf_descriptor(vlasov.fields.Bx[L])
     d_bx.n_fabs == 0 && return nothing
-    d_by = _get_desc(vlasov.fields.By[L])
-    d_bz = _get_desc(vlasov.fields.Bz[L])
-    d_b0x = has_vb0 ? _get_desc(vlasov.fields.B0x[L]) : d_bx
-    d_b0y = has_vb0 ? _get_desc(vlasov.fields.B0y[L]) : d_by
-    d_b0z = has_vb0 ? _get_desc(vlasov.fields.B0z[L]) : d_bz
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
+    d_by = amrex_mf_descriptor(vlasov.fields.By[L])
+    d_bz = amrex_mf_descriptor(vlasov.fields.Bz[L])
+    d_b0x = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0x[L]) : d_bx
+    d_b0y = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0y[L]) : d_by
+    d_b0z = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0z[L]) : d_bz
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, src_u1)
-    backend = KA.get_backend(d_bx.entries)
     geom = AMReX.geometry(vgrid, lev)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _fill_boltzx_B_kernel!, backend, d_bx,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _fill_boltzx_B_kernel!, vlasov.fields.Bx[L],
             d_bx.entries, d_by.entries, d_bz.entries,
             d_b0x.entries, d_b0y.entries, d_b0z.entries,
             d_u1.entries, d_u0.entries, d_cs.entries, d_b0tab.entries,
@@ -668,26 +622,25 @@ function _gpu_pin_boltzx_E_from_fluid_lev!(
     has_vb0 = vlasov.fields.has_B0
     is_f2d = (ND <= 2)
 
-    d_ex = _get_desc(vlasov.fields.Ex[L])
+    d_ex = amrex_mf_descriptor(vlasov.fields.Ex[L])
     d_ex.n_fabs == 0 && return nothing
-    d_ey = _get_desc(vlasov.fields.Ey[L])
-    d_ez = _get_desc(vlasov.fields.Ez[L])
-    d_bx = _get_desc(vlasov.fields.Bx[L])
-    d_by = _get_desc(vlasov.fields.By[L])
-    d_bz = _get_desc(vlasov.fields.Bz[L])
-    d_b0x = has_vb0 ? _get_desc(vlasov.fields.B0x[L]) : d_bx
-    d_b0y = has_vb0 ? _get_desc(vlasov.fields.B0y[L]) : d_by
-    d_b0z = has_vb0 ? _get_desc(vlasov.fields.B0z[L]) : d_bz
-    d_ux = _get_desc(vlasov.fields.ux[L])
-    d_uy = _get_desc(vlasov.fields.uy[L])
-    d_uz = _get_desc(vlasov.fields.uz[L])
-    d_cs = _get_desc(cs)
-    backend = KA.get_backend(d_ex.entries)
+    d_ey = amrex_mf_descriptor(vlasov.fields.Ey[L])
+    d_ez = amrex_mf_descriptor(vlasov.fields.Ez[L])
+    d_bx = amrex_mf_descriptor(vlasov.fields.Bx[L])
+    d_by = amrex_mf_descriptor(vlasov.fields.By[L])
+    d_bz = amrex_mf_descriptor(vlasov.fields.Bz[L])
+    d_b0x = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0x[L]) : d_bx
+    d_b0y = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0y[L]) : d_by
+    d_b0z = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0z[L]) : d_bz
+    d_ux = amrex_mf_descriptor(vlasov.fields.ux[L])
+    d_uy = amrex_mf_descriptor(vlasov.fields.uy[L])
+    d_uz = amrex_mf_descriptor(vlasov.fields.uz[L])
+    d_cs = amrex_mf_descriptor(cs)
     geom = AMReX.geometry(vgrid, lev)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _pin_boltzx_E_kernel!, backend, d_ex,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _pin_boltzx_E_kernel!, vlasov.fields.Ex[L],
             d_ex.entries, d_ey.entries, d_ez.entries,
             d_bx.entries, d_by.entries, d_bz.entries,
             d_b0x.entries, d_b0y.entries, d_b0z.entries,
@@ -808,25 +761,22 @@ function _gpu_fill_boltzx_seed_arrays!(
     P = vgrid.P
     xi_tup = ntuple(q -> _FT(vlasov.basis_f64.ξ[q]), Val(P))
 
-    d_n = _get_desc(state.seed_n[L])
+    d_n = amrex_mf_descriptor(state.seed_n[L])
     d_n.n_fabs == 0 && return nothing
-    d_ux = _get_desc(state.seed_ux[L])
-    d_uy = _get_desc(state.seed_uy[L])
-    d_uz = _get_desc(state.seed_uz[L])
-    d_vt = _get_desc(state.seed_vth[L])
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    backend = KA.get_backend(d_n.entries)
+    d_ux = amrex_mf_descriptor(state.seed_ux[L])
+    d_uy = amrex_mf_descriptor(state.seed_uy[L])
+    d_uz = amrex_mf_descriptor(state.seed_uz[L])
+    d_vt = amrex_mf_descriptor(state.seed_vth[L])
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _fill_boltzx_seed_kernel!, backend, d_n,
-            d_n.entries, d_ux.entries, d_uy.entries, d_uz.entries, d_vt.entries,
-            d_u1.entries, d_u0.entries,
-            xi_tup, Eq, Val(ND),
-            _FT(bridge.s_rho), _FT(bridge.s_v), _FT(bridge.s_P), _FT(cfg.Te_Ti_ratio), _FT(t_frac), has_snap,
-        )
-    end
+    _launch_batched_3d!(
+        _fill_boltzx_seed_kernel!, state.seed_n[L],
+        d_n.entries, d_ux.entries, d_uy.entries, d_uz.entries, d_vt.entries,
+        d_u1.entries, d_u0.entries,
+        xi_tup, Eq, Val(ND),
+        _FT(bridge.s_rho), _FT(bridge.s_v), _FT(bridge.s_P), _FT(cfg.Te_Ti_ratio), _FT(t_frac), has_snap,
+    )
     return nothing
 end
 
@@ -948,26 +898,23 @@ function _gpu_fill_boltzx_species_seed_arrays!(
     P = vgrid.P
     xi_tup = ntuple(q -> _FT(vlasov.basis_f64.ξ[q]), Val(P))
 
-    d_n = _get_desc(state.seed_n[L])
+    d_n = amrex_mf_descriptor(state.seed_n[L])
     d_n.n_fabs == 0 && return nothing
-    d_ux = _get_desc(state.seed_ux[L])
-    d_uy = _get_desc(state.seed_uy[L])
-    d_uz = _get_desc(state.seed_uz[L])
-    d_vt = _get_desc(state.seed_vth[L])
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    backend = KA.get_backend(d_n.entries)
+    d_ux = amrex_mf_descriptor(state.seed_ux[L])
+    d_uy = amrex_mf_descriptor(state.seed_uy[L])
+    d_uz = amrex_mf_descriptor(state.seed_uz[L])
+    d_vt = amrex_mf_descriptor(state.seed_vth[L])
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _fill_boltzx_species_seed_kernel!, backend, d_n,
-            d_n.entries, d_ux.entries, d_uy.entries, d_uz.entries, d_vt.entries,
-            d_u1.entries, d_u0.entries,
-            xi_tup, Eq, Val(ND),
-            _FT(bridge.s_rho), _FT(bridge.s_v), _FT(bridge.s_P), _FT(cfg.Te_Ti_ratio), _FT(t_frac), has_snap,
-            s_idx, _FT(sp_mass), n_spec, _FT(sum_mass),
-        )
-    end
+    _launch_batched_3d!(
+        _fill_boltzx_species_seed_kernel!, state.seed_n[L],
+        d_n.entries, d_ux.entries, d_uy.entries, d_uz.entries, d_vt.entries,
+        d_u1.entries, d_u0.entries,
+        xi_tup, Eq, Val(ND),
+        _FT(bridge.s_rho), _FT(bridge.s_v), _FT(bridge.s_P), _FT(cfg.Te_Ti_ratio), _FT(t_frac), has_snap,
+        s_idx, _FT(sp_mass), n_spec, _FT(sum_mass),
+    )
     return nothing
 end
 
@@ -1106,45 +1053,42 @@ function _gpu_sync_boltzx_to_fluid_lev!(
     cs = fgrid.cell_status[L]
     w_mf = has_blend ? sdf_weights[L] : state.mom_rho[L]
 
-    d_rho = _get_desc(state.mom_rho[L])
+    d_rho = amrex_mf_descriptor(state.mom_rho[L])
     d_rho.n_fabs == 0 && return nothing
-    d_u = _get_desc(dst_u)
-    d_cs = _get_desc(cs)
-    d_mx = _get_desc(state.mom_mx[L])
-    d_my = _get_desc(state.mom_my[L])
-    d_mz = _get_desc(state.mom_mz[L])
-    d_pxx = _get_desc(state.mom_pxx[L])
-    d_pyy = _get_desc(state.mom_pyy[L])
-    d_pzz = _get_desc(state.mom_pzz[L])
-    d_pxy = _get_desc(state.mom_pxy[L])
-    d_pxz = _get_desc(state.mom_pxz[L])
-    d_pyz = _get_desc(state.mom_pyz[L])
-    d_bx = _get_desc(vlasov.fields.Bx[L])
-    d_by = _get_desc(vlasov.fields.By[L])
-    d_bz = _get_desc(vlasov.fields.Bz[L])
-    d_b0x = has_vb0 ? _get_desc(vlasov.fields.B0x[L]) : d_bx
-    d_b0y = has_vb0 ? _get_desc(vlasov.fields.B0y[L]) : d_by
-    d_b0z = has_vb0 ? _get_desc(vlasov.fields.B0z[L]) : d_bz
-    d_ne = _get_desc(vlasov.fields.n[L])
-    d_pe = pe_eq ? _get_desc(vlasov.fields.Pe[L]) : d_rho
-    d_w = _get_desc(w_mf)
+    d_u = amrex_mf_descriptor(dst_u)
+    d_cs = amrex_mf_descriptor(cs)
+    d_mx = amrex_mf_descriptor(state.mom_mx[L])
+    d_my = amrex_mf_descriptor(state.mom_my[L])
+    d_mz = amrex_mf_descriptor(state.mom_mz[L])
+    d_pxx = amrex_mf_descriptor(state.mom_pxx[L])
+    d_pyy = amrex_mf_descriptor(state.mom_pyy[L])
+    d_pzz = amrex_mf_descriptor(state.mom_pzz[L])
+    d_pxy = amrex_mf_descriptor(state.mom_pxy[L])
+    d_pxz = amrex_mf_descriptor(state.mom_pxz[L])
+    d_pyz = amrex_mf_descriptor(state.mom_pyz[L])
+    d_bx = amrex_mf_descriptor(vlasov.fields.Bx[L])
+    d_by = amrex_mf_descriptor(vlasov.fields.By[L])
+    d_bz = amrex_mf_descriptor(vlasov.fields.Bz[L])
+    d_b0x = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0x[L]) : d_bx
+    d_b0y = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0y[L]) : d_by
+    d_b0z = has_vb0 ? amrex_mf_descriptor(vlasov.fields.B0z[L]) : d_bz
+    d_ne = amrex_mf_descriptor(vlasov.fields.n[L])
+    d_pe = pe_eq ? amrex_mf_descriptor(vlasov.fields.Pe[L]) : d_rho
+    d_w = amrex_mf_descriptor(w_mf)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, state.mom_rho[L])
-    backend = KA.get_backend(d_rho.entries)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _sync_boltzx_to_fluid_kernel!, backend, d_rho,
-            d_u.entries, d_cs.entries,
-            d_rho.entries, d_mx.entries, d_my.entries, d_mz.entries,
-            d_pxx.entries, d_pyy.entries, d_pzz.entries,
-            d_pxy.entries, d_pxz.entries, d_pyz.entries,
-            d_bx.entries, d_by.entries, d_bz.entries,
-            d_b0x.entries, d_b0y.entries, d_b0z.entries,
-            d_ne.entries, d_pe.entries, d_w.entries, d_b0tab.entries,
-            w_tup, plo, dx, phys_dev, Eq, Val(ND), _gpu_bridge(_FT, bridge), _FT(alpha_f),
-            has_fb0, use_tab_b0, has_vb0, has_blend, pe_eq, is_adi, Te_v, ge_v, n_floor_v,
-        )
-    end
+    _launch_batched_3d!(
+        _sync_boltzx_to_fluid_kernel!, state.mom_rho[L],
+        d_u.entries, d_cs.entries,
+        d_rho.entries, d_mx.entries, d_my.entries, d_mz.entries,
+        d_pxx.entries, d_pyy.entries, d_pzz.entries,
+        d_pxy.entries, d_pxz.entries, d_pyz.entries,
+        d_bx.entries, d_by.entries, d_bz.entries,
+        d_b0x.entries, d_b0y.entries, d_b0z.entries,
+        d_ne.entries, d_pe.entries, d_w.entries, d_b0tab.entries,
+        w_tup, plo, dx, phys_dev, Eq, Val(ND), _gpu_bridge(_FT, bridge), _FT(alpha_f),
+        has_fb0, use_tab_b0, has_vb0, has_blend, pe_eq, is_adi, Te_v, ge_v, n_floor_v,
+    )
     return nothing
 end
 

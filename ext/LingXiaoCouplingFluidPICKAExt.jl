@@ -2,7 +2,7 @@ module LingXiaoCouplingFluidPICKAExt
 
 using AMReX: AMReX, n_levels
 using KernelAbstractions: KernelAbstractions, @index, @kernel, @localmem, @synchronize
-using LingXiaoBase: Bit, BoxShape
+using LingXiaoBase: Bit, BoxShape, _launch_batched_3d!, amrex_mf_descriptor, with_amrex_stream
 using LingXiaoCoupling: LingXiaoCoupling, CompositeDetector, CouplingConfig,
     CurrentDensityDetector, FunctionDetector, MagneticShearDetector,
     MhdFullPicAdapterState, MhdPicAdapterState, MhdTimeSnapshot,
