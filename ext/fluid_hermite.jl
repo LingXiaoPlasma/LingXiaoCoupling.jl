@@ -82,6 +82,7 @@ function _reset_adapter_buffers_after_load!(
         sim::CoupledSimulation{<:FluidSolver, <:HermiteSimulation},
     )
     empty!(sim.adapter_state.uncovered_cache)
+    sim.adapter_state.mom_rho = nothing # sentinel: reallocates every `mom_*` buffer
     return nothing
 end
 
@@ -90,7 +91,7 @@ function _ensure_hermite_buffers!(state::MhdHermiteAdapterState, hgrid::HermiteG
     ba = AMReX.box_array(hgrid, lev)
     dm = AMReX.dist_map(hgrid, lev)
     nn = hgrid.P^ND
-    if state.mom_rho === nothing || AMReX.box_array(state.mom_rho) != ba
+    if state.mom_rho === nothing || !_matches_grid_layout(state.mom_rho, hgrid, lev)
         alloc_c() = AMReX.MultiFab(ba, dm, nn, 0)
         state.mom_rho = alloc_c()
         state.mom_mx = alloc_c()
@@ -135,11 +136,11 @@ end
 function CoupledSimulation(
         fluid::FluidSolver{Eq},
         hermite::HermiteSimulation{ND};
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(; blend_width = Float64(blend_width)),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
         species_to_fluid::Vector{Int} = Int[],
@@ -157,10 +158,10 @@ function CoupledSimulation(
             "Spatial dimension mismatch: FluidSolver has ND=$(fluid.grid.ndim), Hermite has ND=$ND."
         )
     )
-    validate_coupling_config(config)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width, blend_width = blend_width,
+    )
     mu = _infer_hermite_mass_ratio(hermite)
     bridge = unit_bridge === nothing ?
         build_unit_bridge(
@@ -175,13 +176,13 @@ function CoupledSimulation(
     s2f = _build_hermite_s2f(fluid, hermite, species_to_fluid)
     state = MhdHermiteAdapterState(; species_to_fluid = s2f)
     sim = CoupledSimulation{typeof(fluid), typeof(hermite), typeof(reg.shapes), MhdHermiteAdapterState}(
-        fluid, hermite, reg, config, bridge,
+        fluid, hermite, reg, cfg, bridge,
         AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
     mark_coupling_region!(
         fluid.grid.cell_status, fluid.grid, reg;
-        levels = active_coupling_levels(fluid.grid, config),
+        levels = active_coupling_levels(fluid.grid, cfg),
     )
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
     if has_b0(fluid.phys)
@@ -279,11 +280,11 @@ function CoupledMhdHermiteSimulation(
         cfl::Real = 0.35,
         chunk_h::Int = 64,
         coupling_level::Int = n_levels(fluid.grid) - 1,
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         hermite_units::Union{Nothing, AbstractUnitSystem} = nothing,
@@ -302,13 +303,11 @@ function CoupledMhdHermiteSimulation(
     )
 
     hunits = hermite_units === nothing ? fluid.units : hermite_units
-    cfg = config === nothing ?
-        CouplingConfig(; feedback_alpha = Float64(feedback_alpha), blend_width = Float64(blend_width)) :
-        config
-    validate_coupling_config(cfg)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = cfg.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width,
+        blend_width = blend_width, feedback_alpha = feedback_alpha,
+    )
 
     bridge = unit_bridge === nothing ?
         build_unit_bridge(
@@ -1580,7 +1579,7 @@ function regrid_secondary!(
     state = sim.adapter_state
 
     reallocate_fields!(hsim)
-    empty!(state.uncovered_cache)
+    _reset_adapter_buffers_after_load!(sim)
     mark_coupling_region!(
         coupling_region_mask(sim), fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, sim.config),

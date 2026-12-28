@@ -55,6 +55,14 @@ jobs:
           key: ${{ runner.os }}-docs-node-modules-${{ hashFiles('docs/package.json') }}
           restore-keys: |
             ${{ runner.os }}-docs-node-modules-
+      - name: Configure git credentials for private org repos
+        run: |
+          if [ -n "${ORG_TOKEN:-}" ]; then
+            git config --global url."https://x-access-token:${ORG_TOKEN}@github.com/LingXiaoPlasma/".insteadOf "https://github.com/LingXiaoPlasma/"
+            echo "JULIA_PKG_USE_CLI_GIT=true" >> "$GITHUB_ENV"
+          fi
+        env:
+          ORG_TOKEN: ${{ secrets.LINGXIAO_ORG_TOKEN }}
       - name: Add LingXiaoRegistry
         run: |
           julia -e 'using Pkg; isempty(Pkg.Registry.reachable_registries()) && Pkg.Registry.add("General"); Pkg.Registry.add(RegistrySpec(url = "https://github.com/LingXiaoPlasma/LingXiaoRegistry.git"))'

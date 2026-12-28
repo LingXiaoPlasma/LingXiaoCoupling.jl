@@ -6,29 +6,26 @@ CurrentModule = LingXiaoCoupling
 
 ## Installation & Symmetric Extensions
 
-`LingXiaoCoupling.jl` is a **pure-Julia coupling orchestrator** whose hard `[deps]` are strictly `LingXiaoBase`, `LingXiaoIO`, `PrecompileTools`, and `TimerOutputs`. Grid backends (`AMReX`), plasma solvers (`LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`), space-weather models (`Exosphere`, `IonosphereElectrodynamics`), and GPU kernels (`KernelAbstractions`, `Adapt`) are all loaded lazily via 17 symmetric package extensions (`[weakdeps]`):
+`LingXiaoCoupling.jl` depends directly on `AMReX`, which provides the shared grid, and on `LingXiaoBase` and `LingXiaoIO`. Plasma solvers (`LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`), space-weather models (`Exosphere`, `IonosphereElectrodynamics`), and GPU kernels (`KernelAbstractions`, `Adapt`) are loaded lazily via package extensions (`[weakdeps]`):
 
 | Extension | Trigger Packages | Purpose |
 | :--- | :--- | :--- |
-| `LingXiaoCouplingAMReXExt` | `AMReX` | Shared-`AmrCore` grid backend, bitmasks, SDF weights, dynamic regions, load balancing |
-| `LingXiaoCouplingAMReXKAExt` | `AMReX`, `KernelAbstractions`, `Adapt` | Shared AMReX GPU descriptor cache, stream helpers, SDF/occupancy/cost kernels |
-| `LingXiaoCouplingFluidExt` | `AMReX`, `LingXiaoFluid` | Fluid lifecycle hooks, detectors, and all in-package `Fluid ↔ Fluid` coupling pairs |
-| `LingXiaoCouplingPICExt` | `AMReX`, `LingXiaoPIC` | PIC lifecycle hooks, `Hybrid ↔ FullPIC`, `FullPIC ↔ FullPIC`, and `Hybrid ↔ Hybrid` |
-| `LingXiaoCouplingBoltzXExt` | `AMReX`, `LingXiaoBoltzX` | `BoltzXSimulation` primary/secondary lifecycle & checkpoint hooks |
-| `LingXiaoCouplingHermiteExt` | `AMReX`, `LingXiaoHermite` | `HermiteSimulation` lifecycle & checkpoint hooks |
-| `LingXiaoCouplingFluidPICExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoPIC` | `Fluid ↔ Hybrid-PIC` and `Fluid ↔ Full-PIC` coupling |
-| `LingXiaoCouplingFluidBoltzXExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoBoltzX` | `Fluid ↔ BoltzX` coupling |
-| `LingXiaoCouplingFluidHermiteExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoHermite` | `Fluid ↔ Hermite` (incl. `Five/Six/TenMomentEq`) coupling |
-| `LingXiaoCouplingBoltzXPICExt` | `AMReX`, `LingXiaoBoltzX`, `LingXiaoPIC` | `BoltzX ↔ Full-PIC` coupling |
-| `LingXiaoCouplingBoltzXHermiteExt` | `AMReX`, `LingXiaoBoltzX`, `LingXiaoHermite` | Macroscopic-moment `BoltzX ↔ Hermite` coupling |
-| `LingXiaoCouplingExosphereExt` | `AMReX`, `Exosphere`, `LingXiaoFluid`, `LingXiaoPIC` | Non-double-counted Exosphere charge-neutral coupling |
-| `LingXiaoCouplingIonosphereExt` | `AMReX`, `IonosphereElectrodynamics`, `LingXiaoFluid`, `LingXiaoPIC` | Shared `IonosphereSolver` FAC/potential coupling |
-| `LingXiaoCouplingFluidPICKAExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoPIC`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ PIC` and fluid detectors |
-| `LingXiaoCouplingKAIonosphereExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoPIC`, `IonosphereElectrodynamics`, `KernelAbstractions`, `Adapt` | GPU kernels for coupled FAC extraction |
-| `LingXiaoCouplingFluidBoltzXKAExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoBoltzX`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ BoltzX` |
-| `LingXiaoCouplingFluidHermiteKAExt` | `AMReX`, `LingXiaoFluid`, `LingXiaoHermite`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ Hermite` |
+| `LingXiaoCouplingAMReXKAExt` | `KernelAbstractions`, `Adapt` | GPU kernel for load-balance box costs |
+| `LingXiaoCouplingFluidExt` | `LingXiaoFluid` | Fluid lifecycle hooks, detectors, and all in-package `Fluid ↔ Fluid` coupling pairs |
+| `LingXiaoCouplingPICExt` | `LingXiaoPIC` | PIC region marking and checkpoint hooks |
+| `LingXiaoCouplingBoltzXExt` | `LingXiaoBoltzX` | `BoltzXSimulation` checkpoint hooks |
+| `LingXiaoCouplingHermiteExt` | `LingXiaoHermite` | `HermiteSimulation` checkpoint hooks |
+| `LingXiaoCouplingFluidPICExt` | `LingXiaoFluid`, `LingXiaoPIC` | `Fluid ↔ Hybrid-PIC` and `Fluid ↔ Full-PIC` coupling |
+| `LingXiaoCouplingFluidBoltzXExt` | `LingXiaoFluid`, `LingXiaoBoltzX` | `Fluid ↔ BoltzX` coupling |
+| `LingXiaoCouplingFluidHermiteExt` | `LingXiaoFluid`, `LingXiaoHermite` | `Fluid ↔ Hermite` (incl. `Five/Six/TenMomentEq`) coupling |
+| `LingXiaoCouplingExosphereExt` | `Exosphere`, `LingXiaoFluid`, `LingXiaoPIC` | Non-double-counted Exosphere charge-neutral coupling |
+| `LingXiaoCouplingIonosphereExt` | `IonosphereElectrodynamics`, `LingXiaoFluid`, `LingXiaoPIC` | Shared `IonosphereSolver` FAC/potential coupling |
+| `LingXiaoCouplingFluidPICKAExt` | `LingXiaoFluid`, `LingXiaoPIC`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ PIC` and fluid detectors |
+| `LingXiaoCouplingKAIonosphereExt` | `LingXiaoFluid`, `LingXiaoPIC`, `IonosphereElectrodynamics`, `KernelAbstractions`, `Adapt` | GPU kernels for coupled FAC extraction |
+| `LingXiaoCouplingFluidBoltzXKAExt` | `LingXiaoFluid`, `LingXiaoBoltzX`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ BoltzX` |
+| `LingXiaoCouplingFluidHermiteKAExt` | `LingXiaoFluid`, `LingXiaoHermite`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ Hermite` |
 
-Pure-Julia users who load only `LingXiaoCoupling` never pull in `AMReX`, `LingXiaoFluid`, or `LingXiaoPIC`; single-solver users (e.g. `LingXiaoFluid` only, `LingXiaoPIC` only, or `LingXiaoBoltzX + LingXiaoHermite`) only activate the extensions matching the packages they import.
+Loading `LingXiaoCoupling` alone pulls in no solver; only the extensions matching the imported solver packages are activated.
 
 ## Defining `CouplingRegion` Geometry
 

@@ -1,16 +1,18 @@
 """
     LingXiaoCoupling
 
-Pure-Julia multi-solver coupling orchestrator uniting the LingXiao plasma solver suite
-(`LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`, and future
-pure-Julia grid solvers) via symmetric package extensions.
+Multi-solver coupling orchestrator uniting the LingXiao plasma solver suite
+(`LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`) on one shared
+`AMReX.AmrCore`. Each solver pair lives in a package extension.
 """
 module LingXiaoCoupling
 
-using LingXiaoBase: AbstractCoupledSimulation, AbstractGeoShape, AbstractMagneticField,
-    AbstractPlasmaGrid, AbstractPlasmaUnits, AbstractRegionDetector, Bit, BoxShape,
-    DynamicRegionShape, LingXiaoBase, MhdUnits, NormalizedUnits, PhysicalUnits,
-    grid, set_boxes!, signed_distance, simulation_step, simulation_time
+using AMReX: AMReX, cell_center, n_levels
+using LingXiaoBase: AbstractAMReXGrid, AbstractCoupledSimulation, AbstractGeoShape,
+    AbstractPlasmaUnits, AbstractRegionDetector, Bit, BoxShape, DynamicRegionShape,
+    LingXiaoBase, NormalizedUnits, amr_core, grid, mark_region_bits!, ndim_spatial,
+    parallel_for_cells!, set_boxes!, signed_distance, simulation_step, simulation_time,
+    sync_region_bits!
 import LingXiaoBase: couple!, extract_pic_coupling_state!, inject_pic_feedback!,
     mark_pic_region!, primary_solver, regrid_coupled!, secondary_solver, step!
 using LingXiaoIO: LingXiaoIO
@@ -25,6 +27,7 @@ include("interface.jl")
 include("types.jl")
 include("fv_dg_ops.jl")
 include("multi_region.jl")
+include("amrex_backend.jl")
 include("space_weather.jl")
 include("io.jl")
 include("gpu_hooks.jl")
@@ -40,8 +43,6 @@ export fv_to_dg_gll!, dg_gll_to_fv
 export CoupledMhdPicSimulation, MhdFullPicAdapterState, CoupledMhdImplicitPicSimulation,
     CoupledMhdExplicitPicSimulation, CoupledMhdBoltzXSimulation, CoupledMhdHermiteSimulation,
     FluidFluidAdapterState, CoupledFluidSimulation,
-    HybridTimeSnapshot, HybridFullPicAdapterState,
-    FullPICTimeSnapshot, FullPICFullPICAdapterState, HybridHybridAdapterState,
     CouplingEdge, MultiRegionCoupledSimulation
 export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
 export sync_fluid_to_pic!, sync_pic_to_fluid!
@@ -59,8 +60,7 @@ export step!, save_checkpoint!, load_checkpoint!, coupled_checkpoint_callback,
         _ = CouplingConfig()
         _ = CouplingRegion()
         _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); secondary_kind = :pic)
-        _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :fluid, secondary_kind = :fluid)
-        _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :pic, secondary_kind = :pic)
+        _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); secondary_kind = :fluid)
     end
 end
 

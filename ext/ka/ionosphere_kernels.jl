@@ -370,7 +370,7 @@ function _gpu_extract_coupled_fac!(
         pts_h[3, idx] = Float64(p[3])
     end
 
-    d_u0_probe = _get_desc(fluid.state_new[1])
+    d_u0_probe = amrex_mf_descriptor(fluid.state_new[1])
     backend = KA.get_backend(d_u0_probe.entries)
     pts_dev = adapt(backend, pts_h)
     valid_dev = adapt(backend, Vector{Bool}(mgr.pt_valid))
@@ -395,11 +395,11 @@ function _gpu_extract_coupled_fac!(
         cs_mf = fgrid.cell_status[lev + 1]
         p_bmf = pic.center_B[lev + 1]
         geom = AMReX.geometry(fgrid, lev)
-        d_u = _get_desc(u_mf)
-        d_cs = _get_desc(cs_mf)
-        d_pb = _get_desc(p_bmf)
+        d_u = amrex_mf_descriptor(u_mf)
+        d_cs = amrex_mf_descriptor(cs_mf)
+        d_pb = amrex_mf_descriptor(p_bmf)
 
-        _with_ext_stream() do
+        with_amrex_stream(; sync_on_exit = true) do
             AMReX.fill_boundary!(u_mf, geom)
             AMReX.fill_boundary!(p_bmf, geom)
             fill!(out_dev, 0.0)

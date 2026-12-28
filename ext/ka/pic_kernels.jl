@@ -110,28 +110,25 @@ function _gpu_copy_fluid_B_Pe_to_hybrid!(
         overwrite_all::Bool,
         sponge_rate::Float64,
     )::Nothing where {Eq}
-    d_cb = _get_desc(cB)
+    d_cb = amrex_mf_descriptor(cB)
     d_cb.n_fabs == 0 && return nothing
-    d_cpe = _get_desc(cPe)
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
-    d_b0 = _get_desc(b0_mf)
+    d_cpe = amrex_mf_descriptor(cPe)
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
+    d_b0 = amrex_mf_descriptor(b0_mf)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, b0_mf)
     _ = has_fluid_b0
-    backend = KA.get_backend(d_cb.entries)
     plo = _FT.(AMReX.prob_lo(fluid.grid, lev))
     dx = _FT.(AMReX.cell_size(fluid.grid, lev))
-    _with_ext_stream() do
-        _launch_batched!(
-            _copy_fluid_B_Pe_hybrid_kernel!, backend, d_cb,
-            d_cb.entries, d_cpe.entries, d_u1.entries, d_u0.entries,
-            d_cs.entries, d_b0.entries, d_b0tab.entries,
-            plo, dx, phys_dev, Eq, _FT(s_B), _FT(s_P), _FT(te_ti), _FT(t_frac),
-            has_snap, has_fb0, use_tab_b0, has_pic_b0, use_pe_eq, overwrite_all,
-            _FT(sponge_rate),
-        )
-    end
+    _launch_batched_3d!(
+        _copy_fluid_B_Pe_hybrid_kernel!, cB,
+        d_cb.entries, d_cpe.entries, d_u1.entries, d_u0.entries,
+        d_cs.entries, d_b0.entries, d_b0tab.entries,
+        plo, dx, phys_dev, Eq, _FT(s_B), _FT(s_P), _FT(te_ti), _FT(t_frac),
+        has_snap, has_fb0, use_tab_b0, has_pic_b0, use_pe_eq, overwrite_all,
+        _FT(sponge_rate),
+    )
     return nothing
 end
 
@@ -218,19 +215,18 @@ function _gpu_fill_hybrid_seed_arrays!(
     gamma_e = _FT(scfg.electron_gamma)
     te_e = _FT(scfg.electron_temperature)
 
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             src_u1 = fluid.state_new[lev + 1]
             src_u0 = has_snap ? snapshot.state_t0[lev + 1] : src_u1
-            d_r = _get_desc(state.seed_rho[lev + 1])
+            d_r = amrex_mf_descriptor(state.seed_rho[lev + 1])
             d_r.n_fabs == 0 && continue
-            d_u = _get_desc(state.seed_u[lev + 1])
-            d_uth = _get_desc(state.seed_uth[lev + 1])
-            d_u1 = _get_desc(src_u1)
-            d_u0 = _get_desc(src_u0)
-            backend = KA.get_backend(d_r.entries)
-            _launch_batched!(
-                _fill_hybrid_seed_kernel!, backend, d_r,
+            d_u = amrex_mf_descriptor(state.seed_u[lev + 1])
+            d_uth = amrex_mf_descriptor(state.seed_uth[lev + 1])
+            d_u1 = amrex_mf_descriptor(src_u1)
+            d_u0 = amrex_mf_descriptor(src_u0)
+            _launch_batched_3d!(
+                _fill_hybrid_seed_kernel!, state.seed_rho[lev + 1],
                 d_r.entries, d_u.entries, d_uth.entries, d_u1.entries, d_u0.entries,
                 Eq, s_rho, s_v, s_P, te_ti, _FT(t_frac), has_snap, has_poly_pe,
                 p0_e, inv_rho0_e, gamma_e, te_e,
@@ -352,17 +348,16 @@ function _gpu_pin_hybrid_exterior_moments!(
     is_f2d = pgrid.is_fake_2d
     k_lo = is_f2d ? 0 : -1
 
-    d_m = _get_desc(mom_mf)
+    d_m = amrex_mf_descriptor(mom_mf)
     d_m.n_fabs == 0 && return nothing
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
-    backend = KA.get_backend(d_m.entries)
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
     geom = AMReX.geometry(pgrid, lev)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _pin_hybrid_exterior_moments_kernel!, backend, d_m,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _pin_hybrid_exterior_moments_kernel!, mom_mf,
             d_m.entries, d_u1.entries, d_u0.entries, d_cs.entries,
             Eq, _FT(bridge.s_rho), _FT(bridge.s_v), _FT(bridge.s_P), _FT(cfg.Te_Ti_ratio),
             _FT(t_frac), has_snap, is_f2d, k_lo,
@@ -492,18 +487,17 @@ function _gpu_pin_hybrid_stage_E!(
     is_f2d = pgrid.is_fake_2d
     k_lo = is_f2d ? 0 : -1
 
-    d_e = _get_desc(node_E_mf)
+    d_e = amrex_mf_descriptor(node_E_mf)
     d_e.n_fabs == 0 && return nothing
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_cs = _get_desc(cs)
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_cs = amrex_mf_descriptor(cs)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, src_u1)
-    backend = KA.get_backend(d_e.entries)
     geom = AMReX.geometry(pgrid, lev)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _pin_hybrid_stage_E_kernel!, backend, d_e,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _pin_hybrid_stage_E_kernel!, node_E_mf,
             d_e.entries, d_u1.entries, d_u0.entries, d_cs.entries, d_b0tab.entries,
             plo, dx, phys_dev, Eq, _FT(bridge.s_v), _FT(bridge.s_B),
             _FT(t_frac), has_snap, has_fb0, use_tab_b0, is_f2d, k_lo,
@@ -779,45 +773,42 @@ function _gpu_inject_hybrid_to_fluid!(
         has_pic_b0::Bool,
         has_blend::Bool,
     )::Nothing where {Eq}
-    d_u = _get_desc(dst_u)
+    d_u = amrex_mf_descriptor(dst_u)
     d_u.n_fabs == 0 && return nothing
-    d_cs = _get_desc(cs)
-    d_cb = _get_desc(cB)
-    d_pe = _get_desc(cPe)
-    d_b0 = _get_desc(b0_mf)
-    d_w = _get_desc(w_mf)
+    d_cs = amrex_mf_descriptor(cs)
+    d_cb = amrex_mf_descriptor(cB)
+    d_pe = amrex_mf_descriptor(cPe)
+    d_b0 = amrex_mf_descriptor(b0_mf)
+    d_w = amrex_mf_descriptor(w_mf)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, cB)
     _ = has_fluid_b0
-    backend = KA.get_backend(d_u.entries)
     plo = _FT.(AMReX.prob_lo(fluid.grid, lev))
     dx = _FT.(AMReX.cell_size(fluid.grid, lev))
     gbridge = _gpu_bridge(_FT, bridge)
     nspec = length(pic.species)
 
-    _with_ext_stream() do
-        if nspec == 1
-            itot = nspec + 1
-            d_m = _get_desc(pic.node_plasma[itot][lev + 1])
-            _launch_batched!(
-                _inject_hybrid_single_kernel!, backend, d_u,
-                d_u.entries, d_cs.entries, d_cb.entries, d_m.entries,
-                d_pe.entries, d_b0.entries, d_w.entries, d_b0tab.entries,
-                plo, dx, phys_dev, Eq, k_hi, _FT(avg_w), use_pe_eq,
-                _FT(te), _FT(p0_e), _FT(inv_rho0_e), _FT(gamma_e), _FT(alpha), gbridge,
-                has_fb0, use_tab_b0, has_pic_b0, has_blend,
-            )
-        else
-            sp_entries = ntuple(s -> _get_desc(pic.node_plasma[s][lev + 1]).entries, nspec)
-            sp_neut = ntuple(s -> pic.species[s].config.is_neutral, nspec)
-            _launch_batched!(
-                _inject_hybrid_multi_kernel!, backend, d_u,
-                d_u.entries, d_cs.entries, d_cb.entries, sp_entries, sp_neut,
-                d_pe.entries, d_b0.entries, d_w.entries, d_b0tab.entries,
-                plo, dx, phys_dev, Eq, k_hi, _FT(avg_w), use_pe_eq,
-                _FT(te), _FT(p0_e), _FT(inv_rho0_e), _FT(gamma_e), _FT(alpha), gbridge,
-                has_fb0, use_tab_b0, has_pic_b0, has_blend,
-            )
-        end
+    if nspec == 1
+        itot = nspec + 1
+        d_m = amrex_mf_descriptor(pic.node_plasma[itot][lev + 1])
+        _launch_batched_3d!(
+            _inject_hybrid_single_kernel!, dst_u,
+            d_u.entries, d_cs.entries, d_cb.entries, d_m.entries,
+            d_pe.entries, d_b0.entries, d_w.entries, d_b0tab.entries,
+            plo, dx, phys_dev, Eq, k_hi, _FT(avg_w), use_pe_eq,
+            _FT(te), _FT(p0_e), _FT(inv_rho0_e), _FT(gamma_e), _FT(alpha), gbridge,
+            has_fb0, use_tab_b0, has_pic_b0, has_blend,
+        )
+    else
+        sp_entries = ntuple(s -> amrex_mf_descriptor(pic.node_plasma[s][lev + 1]).entries, nspec)
+        sp_neut = ntuple(s -> pic.species[s].config.is_neutral, nspec)
+        _launch_batched_3d!(
+            _inject_hybrid_multi_kernel!, dst_u,
+            d_u.entries, d_cs.entries, d_cb.entries, sp_entries, sp_neut,
+            d_pe.entries, d_b0.entries, d_w.entries, d_b0tab.entries,
+            plo, dx, phys_dev, Eq, k_hi, _FT(avg_w), use_pe_eq,
+            _FT(te), _FT(p0_e), _FT(inv_rho0_e), _FT(gamma_e), _FT(alpha), gbridge,
+            has_fb0, use_tab_b0, has_pic_b0, has_blend,
+        )
     end
     return nothing
 end
@@ -854,12 +845,11 @@ function _gpu_clear_node_region_bits!(
         pgrid::PICGrid,
         lev::Int,
     )::Nothing
-    d_ns = _get_desc(ns)
+    d_ns = amrex_mf_descriptor(ns)
     d_ns.n_fabs == 0 && return nothing
-    backend = KA.get_backend(d_ns.entries)
     geom = AMReX.geometry(pgrid, lev)
-    _with_ext_stream() do
-        _launch_batched!(_clear_node_region_bits_kernel!, backend, d_ns, d_ns.entries)
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(_clear_node_region_bits_kernel!, ns, d_ns.entries)
         AMReX.fill_boundary!(ns, geom)
     end
     return nothing
@@ -1004,18 +994,17 @@ function _gpu_copy_fluid_E_to_node_mf!(
     k_lo = is_f2d ? 0 : -1
     sponge_rate = _FT(cfg.sponge_rate)
 
-    d_e = _get_desc(dst_E_mf)
+    d_e = amrex_mf_descriptor(dst_E_mf)
     d_e.n_fabs == 0 && return nothing
-    d_u1 = _get_desc(src_u1)
-    d_u0 = _get_desc(src_u0)
-    d_ns = _get_desc(ns)
+    d_u1 = amrex_mf_descriptor(src_u1)
+    d_u0 = amrex_mf_descriptor(src_u0)
+    d_ns = amrex_mf_descriptor(ns)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, src_u1)
-    backend = KA.get_backend(d_e.entries)
     geom = AMReX.geometry(pgrid, lev)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _copy_fluid_E_node_kernel!, backend, d_e,
+    with_amrex_stream(; sync_on_exit = true) do
+        _launch_batched_3d!(
+            _copy_fluid_E_node_kernel!, dst_E_mf,
             d_e.entries, d_u1.entries, d_u0.entries, d_ns.entries, d_b0tab.entries,
             plo, dx, phys_dev, Eq, _gpu_bridge(_FT, bridge), _FT(t_frac), has_snap, has_fb0, use_tab_b0,
             overwrite_all, sponge_rate, is_f2d, k_lo,
@@ -1185,20 +1174,19 @@ function _gpu_fill_fullpic_mhd_seed!(
     en_scale = state.ion_frac * state.qm_ion
     is_f2d = pgrid.is_fake_2d
 
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             src_u1 = fluid.state_new[lev + 1]
             src_u0 = has_snap ? snapshot.state_t0[lev + 1] : src_u1
             dx = _FT.(AMReX.cell_size(pgrid, lev))
-            d_r = _get_desc(state.seed_rho[lev + 1])
+            d_r = amrex_mf_descriptor(state.seed_rho[lev + 1])
             d_r.n_fabs == 0 && continue
-            d_u = _get_desc(state.seed_u[lev + 1])
-            d_uth = _get_desc(state.seed_uth[lev + 1])
-            d_u1 = _get_desc(src_u1)
-            d_u0 = _get_desc(src_u0)
-            backend = KA.get_backend(d_r.entries)
-            _launch_batched!(
-                _fill_fullpic_mhd_seed_kernel!, backend, d_r,
+            d_u = amrex_mf_descriptor(state.seed_u[lev + 1])
+            d_uth = amrex_mf_descriptor(state.seed_uth[lev + 1])
+            d_u1 = amrex_mf_descriptor(src_u1)
+            d_u0 = amrex_mf_descriptor(src_u0)
+            _launch_batched_3d!(
+                _fill_fullpic_mhd_seed_kernel!, state.seed_rho[lev + 1],
                 d_r.entries, d_u.entries, d_uth.entries, d_u1.entries, d_u0.entries,
                 Eq, dx, _FT(m_frac), _FT(p_frac), _FT(en_scale), _FT(drift_sign),
                 _FT(state.ion_frac), _FT(state.elec_frac), is_ion,
@@ -1277,19 +1265,18 @@ function _gpu_fill_fullpic_multifluid_seed!(
     f = state.species_to_fluid[species_idx]
     m_frac = state.species_mass_frac[species_idx]
 
-    _with_ext_stream() do
+    with_amrex_stream(; sync_on_exit = true) do
         for lev in 0:(nlev - 1)
             src_u1 = fluid.state_new[lev + 1]
             src_u0 = has_snap ? snapshot.state_t0[lev + 1] : src_u1
-            d_r = _get_desc(state.seed_rho[lev + 1])
+            d_r = amrex_mf_descriptor(state.seed_rho[lev + 1])
             d_r.n_fabs == 0 && continue
-            d_u = _get_desc(state.seed_u[lev + 1])
-            d_uth = _get_desc(state.seed_uth[lev + 1])
-            d_u1 = _get_desc(src_u1)
-            d_u0 = _get_desc(src_u0)
-            backend = KA.get_backend(d_r.entries)
-            _launch_batched!(
-                _fill_fullpic_multifluid_seed_kernel!, backend, d_r,
+            d_u = amrex_mf_descriptor(state.seed_u[lev + 1])
+            d_uth = amrex_mf_descriptor(state.seed_uth[lev + 1])
+            d_u1 = amrex_mf_descriptor(src_u1)
+            d_u0 = amrex_mf_descriptor(src_u0)
+            _launch_batched_3d!(
+                _fill_fullpic_multifluid_seed_kernel!, state.seed_rho[lev + 1],
                 d_r.entries, d_u.entries, d_uth.entries, d_u1.entries, d_u0.entries,
                 Eq, f, _FT(m_frac), _FT(bridge.s_rho), _FT(bridge.s_v), _FT(bridge.s_P), _FT(t_frac), has_snap,
             )
@@ -1452,31 +1439,28 @@ function _gpu_inject_fullpic_mhd_to_fluid!(
         has_pic_b0::Bool,
         has_blend::Bool,
     )::Nothing where {Eq}
-    d_u = _get_desc(dst_u)
+    d_u = amrex_mf_descriptor(dst_u)
     d_u.n_fabs == 0 && return nothing
-    d_cs = _get_desc(cs)
-    d_cb = _get_desc(cB)
-    d_b0 = _get_desc(b0_mf)
-    d_w = _get_desc(w_mf)
+    d_cs = amrex_mf_descriptor(cs)
+    d_cb = amrex_mf_descriptor(cB)
+    d_b0 = amrex_mf_descriptor(b0_mf)
+    d_w = amrex_mf_descriptor(w_mf)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, cB)
     _ = has_fluid_b0
-    backend = KA.get_backend(d_u.entries)
     plo = _FT.(AMReX.prob_lo(fluid.grid, lev))
     dx = _FT.(AMReX.cell_size(fluid.grid, lev))
     nspec = length(pic.species)
-    sp_entries = ntuple(s -> _get_desc(pic.node_plasma[s][lev + 1]).entries, nspec)
+    sp_entries = ntuple(s -> amrex_mf_descriptor(pic.node_plasma[s][lev + 1]).entries, nspec)
     sp_neut = ntuple(s -> pic.species[s].config.is_neutral, nspec)
     sp_neg = ntuple(s -> pic.species[s].config.charge < 0.0, nspec)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _inject_fullpic_mhd_kernel!, backend, d_u,
-            d_u.entries, d_cs.entries, d_cb.entries, sp_entries, sp_neut, sp_neg,
-            d_b0.entries, d_w.entries, d_b0tab.entries,
-            plo, dx, phys_dev, Eq, k_hi, _FT(avg_w), _FT(alpha), _gpu_bridge(_FT, bridge),
-            has_fb0, use_tab_b0, has_pic_b0, has_blend,
-        )
-    end
+    _launch_batched_3d!(
+        _inject_fullpic_mhd_kernel!, dst_u,
+        d_u.entries, d_cs.entries, d_cb.entries, sp_entries, sp_neut, sp_neg,
+        d_b0.entries, d_w.entries, d_b0tab.entries,
+        plo, dx, phys_dev, Eq, k_hi, _FT(avg_w), _FT(alpha), _gpu_bridge(_FT, bridge),
+        has_fb0, use_tab_b0, has_pic_b0, has_blend,
+    )
     return nothing
 end
 
@@ -1650,33 +1634,30 @@ function _gpu_inject_fullpic_multifluid_to_fluid!(
         has_pic_b0::Bool,
         has_blend::Bool,
     )::Nothing where {Eq}
-    d_u = _get_desc(dst_u)
+    d_u = amrex_mf_descriptor(dst_u)
     d_u.n_fabs == 0 && return nothing
-    d_cs = _get_desc(cs)
-    d_cb = _get_desc(cB)
-    d_b0 = _get_desc(b0_mf)
-    d_ne = _get_desc(nE)
-    d_w = _get_desc(w_mf)
+    d_cs = amrex_mf_descriptor(cs)
+    d_cb = amrex_mf_descriptor(cB)
+    d_b0 = amrex_mf_descriptor(b0_mf)
+    d_ne = amrex_mf_descriptor(nE)
+    d_w = amrex_mf_descriptor(w_mf)
     has_fb0, use_tab_b0, phys_dev, d_b0tab = _device_b0_args(fluid, lev, cB)
     _ = has_fluid_b0
-    backend = KA.get_backend(d_u.entries)
     plo = _FT.(AMReX.prob_lo(fluid.grid, lev))
     dx = _FT.(AMReX.cell_size(fluid.grid, lev))
     nf = _multifluid_nf(Eq)
     nspec = length(pic.species)
-    sp_entries = ntuple(s -> _get_desc(pic.node_plasma[s][lev + 1]).entries, nspec)
+    sp_entries = ntuple(s -> amrex_mf_descriptor(pic.node_plasma[s][lev + 1]).entries, nspec)
     sp_s2f = ntuple(s -> state.species_to_fluid[s], nspec)
     sp_neut = ntuple(s -> pic.species[s].config.is_neutral, nspec)
 
-    _with_ext_stream() do
-        _launch_batched!(
-            _inject_fullpic_multifluid_kernel!, backend, d_u,
-            d_u.entries, d_cs.entries, d_cb.entries, d_b0.entries,
-            d_ne.entries, d_w.entries, d_b0tab.entries,
-            sp_entries, sp_s2f, sp_neut,
-            plo, dx, phys_dev, Eq, nf, k_hi, _FT(avg_w), _FT(alpha), _gpu_bridge(_FT, bridge),
-            has_fb0, use_tab_b0, has_pic_b0, has_blend,
-        )
-    end
+    _launch_batched_3d!(
+        _inject_fullpic_multifluid_kernel!, dst_u,
+        d_u.entries, d_cs.entries, d_cb.entries, d_b0.entries,
+        d_ne.entries, d_w.entries, d_b0tab.entries,
+        sp_entries, sp_s2f, sp_neut,
+        plo, dx, phys_dev, Eq, nf, k_hi, _FT(avg_w), _FT(alpha), _gpu_bridge(_FT, bridge),
+        has_fb0, use_tab_b0, has_pic_b0, has_blend,
+    )
     return nothing
 end

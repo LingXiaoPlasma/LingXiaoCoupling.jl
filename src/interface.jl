@@ -1,12 +1,12 @@
 # ==============================================================================
-# Pure-Julia Shared-Grid Coupling Protocol & CoupledSimulation Container
+# Shared-Grid Coupling Protocol & CoupledSimulation Container
 # ==============================================================================
 
 """
     AbstractSharedGridCoupling <: AbstractCoupledSimulation
 
-Abstract supertype for multi-solver plasma simulations sharing a single grid hierarchy
-(either an `AMReX.AmrCore` mesh or a pure-Julia `AbstractPlasmaGrid`).
+Abstract supertype for multi-solver plasma simulations sharing a single
+`AMReX.AmrCore` grid hierarchy.
 
 Concrete subtypes should expose a `region::CouplingRegion` field (or specialize
 [`coupling_region`](@ref)) and a `timer::TimerOutput` field, and implement
@@ -24,6 +24,10 @@ blending shell of width `blend_width` (`0.0` = sharp active indicator).
 Heterogeneous shape collections are normalized into a concrete `Tuple` of
 `AbstractGeoShape`s so cell-marking kernels specialize statically at compile time with
 zero heap allocations.
+
+Pair constructors take either a `region` or the shorthand keywords `pic_shapes` and
+`buffer_width`, not both. The `blend_width` and `feedback_alpha` keywords may repeat the value
+in `region` or `config`, but throw an `ArgumentError` if they differ from it.
 """
 struct CouplingRegion{S <: Tuple{Vararg{AbstractGeoShape}}}
     shapes::S
@@ -59,6 +63,55 @@ function CouplingRegion(
     )
     tup = (shape,)
     return CouplingRegion{typeof(tup)}(tup, Float64(buffer_width), Float64(blend_width))
+end
+
+const _RegionShapes = Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}}
+
+"""
+    _resolve_region_config(region, config; pic_shapes, buffer_width, blend_width, feedback_alpha)
+        -> (CouplingRegion, CouplingConfig)
+
+Merge the overlapping region/config keywords of the pair constructors. `nothing` marks an
+omitted keyword. Throws `ArgumentError` rather than silently ignoring one of two conflicting
+values; repeating the same value is allowed.
+"""
+function _resolve_region_config(
+        region::Union{Nothing, CouplingRegion},
+        config::Union{Nothing, CouplingConfig};
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
+    )
+    cfg = if config === nothing
+        CouplingConfig(;
+            feedback_alpha = something(feedback_alpha, 1.0), blend_width = something(blend_width, 0.0),
+        )
+    else
+        for (name, scalar) in ((:feedback_alpha, feedback_alpha), (:blend_width, blend_width))
+            scalar === nothing || scalar == getfield(config, name) || throw(
+                ArgumentError("`$name = $scalar` conflicts with `config.$name = $(getfield(config, name))`; pass it once."),
+            )
+        end
+        config
+    end
+    validate_coupling_config(cfg)
+
+    if region === nothing
+        reg = CouplingRegion(
+            something(pic_shapes, ()); buffer_width = something(buffer_width, 0.0), blend_width = cfg.blend_width,
+        )
+        return reg, cfg
+    end
+    for (name, value) in ((:pic_shapes, pic_shapes), (:buffer_width, buffer_width))
+        value === nothing ||
+            throw(ArgumentError("`$name` cannot be combined with `region`; set it on the `CouplingRegion`."))
+    end
+    # A zero `config.blend_width` is the default, so it only conflicts when passed explicitly.
+    (blend_width === nothing && iszero(cfg.blend_width)) || cfg.blend_width == region.blend_width || throw(
+        ArgumentError("`blend_width = $(cfg.blend_width)` conflicts with `region.blend_width = $(region.blend_width)`; set it on the `CouplingRegion`."),
+    )
+    return region, cfg
 end
 
 """
@@ -135,8 +188,7 @@ function regrid_secondary! end
     CoupledSimulation{Primary, Secondary, S, A, SnapT, W, M} <: AbstractSharedGridCoupling
 
 Generic shared-grid coupled plasma simulation container uniting any `primary` background
-solver with any `secondary` embedded solver on either an `AMReX.AmrCore` mesh or a
-pure-Julia `AbstractPlasmaGrid`.
+solver with any `secondary` embedded solver on one `AMReX.AmrCore` mesh.
 """
 mutable struct CoupledSimulation{
         Primary,
@@ -153,7 +205,7 @@ mutable struct CoupledSimulation{
     const config::CouplingConfig
     const unit_bridge::UnitBridge
     sdf_weights::W
-    const snapshot::SnapT
+    snapshot::SnapT
     adapter_state::A
     time::Float64
     step::Int
@@ -247,7 +299,7 @@ Return the [`CouplingConfig`](@ref) controlling stepping, subcycling, and feedba
 """
 @inline coupling_config(sim::CoupledSimulation) = sim.config
 
-function Base.getproperty(sim::CoupledSimulation, sym::Symbol)
+Base.@constprop :aggressive @inline function Base.getproperty(sim::CoupledSimulation, sym::Symbol)
     if sym === :fluid
         return getfield(sim, :primary)
     elseif sym === :pic
@@ -258,6 +310,10 @@ function Base.getproperty(sim::CoupledSimulation, sym::Symbol)
         return getfield(sim, :region).buffer_width
     elseif sym === :feedback_alpha
         return getfield(sim, :config).feedback_alpha
+    elseif sym === :coupling_B
+        return getfield(sim, :adapter_state).coupling_B
+    elseif sym === :coupling_moments
+        return getfield(sim, :adapter_state).coupling_moments
     end
     return getfield(sim, sym)
 end
@@ -270,6 +326,14 @@ function Base.propertynames(::CoupledSimulation)
     )
 end
 
+"""
+    couple!(sim::CoupledSimulation, direction = :both; overwrite_all = false, alpha = sim.feedback_alpha)
+
+Synchronize state between the two solvers without advancing time:
+- `:fluid_to_kinetic` (alias `:fluid_to_pic`): [`sync_fluid_to_kinetic_fields!`](@ref).
+- `:kinetic_to_fluid` (alias `:pic_to_fluid`): [`sync_kinetic_to_fluid!`](@ref).
+- `:both`: the first followed by the second.
+"""
 function couple!(
         sim::CoupledSimulation,
         direction::Symbol = :both;
@@ -305,6 +369,14 @@ function _empty_sdf_weights_and_refresh!(sim::CoupledSimulation)
     return nothing
 end
 
+"""
+    regrid_coupled!(sim::CoupledSimulation, time = sim.time)
+
+Regrid the shared `AMReX.AmrCore` through the primary solver, then rebuild the secondary
+solver's storage, region marks, and SDF weights on the new hierarchy. With
+`config.preserve_kinetic_on_regrid`, secondary state is carried over where the old and new
+grids overlap instead of being reset from the primary solver.
+"""
 function regrid_coupled!(sim::CoupledSimulation, time::Real = sim.time)
     @timeit sim.timer "regrid_coupled!" begin
         t = Float64(time)
@@ -346,6 +418,17 @@ function _advance_kinetic_subcycles!(sim::CoupledSimulation, dt_f::Float64)
     return nothing
 end
 
+"""
+    step!(sim::CoupledSimulation, dt::Real) -> Float64
+
+Advance `sim` by `dt` (primary time units) with the `config.splitting` scheme:
+1. Advance the primary solver (`:lie`: by `dt`; `:strang`: by `dt / 2` on either side of 2-4).
+2. Subcycle the secondary solver (`config.n_subcycles`, or more if `subcycle_mode === :auto`
+   needs it for stability), feeding it primary boundary/buffer fields each substep. These are
+   interpolated in time when `config.time_interp_mhd`.
+3. Refresh the kinetic buffer every `config.buffer_refresh_interval` steps.
+4. Blend secondary moments and fields back into the primary if `config.feedback_alpha > 0`.
+"""
 function step!(sim::CoupledSimulation, dt::Real)
     dt_f = Float64(dt)
     @timeit sim.timer "step!" begin

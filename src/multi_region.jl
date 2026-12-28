@@ -1,6 +1,5 @@
 # ==============================================================================
 # MultiRegionCoupledSimulation: N-Solver & 3-Tier Nested Shared-Grid Hierarchy
-# Pure-Julia orchestration; grid-specific mask/owner operations live in extensions.
 # ==============================================================================
 
 const _COUPLING_AB_MASK = (Int32(1) << Bit.iKineticActive_) | (Int32(1) << Bit.iKineticBuffer_)
@@ -49,7 +48,7 @@ function CouplingEdge(
             )
         )
     end
-    rmask = _empty_region_mask(grid(sim))
+    rmask = AMReX.JliMultiFabAllocated[]
     return CouplingEdge{CS, Ch, typeof(rmask)}(sim, name, Int(priority), child, rmask)
 end
 
@@ -66,6 +65,8 @@ Features:
   bits (e.g. `Bit.iBody_`, `Bit.iExosphere_`, `Bit.iRefined_`).
 - Priority-based `owner_id` overlap arbitration (`0` = primary, `1..N` = owning edge index).
 - Recursive 3-tier stepping (e.g. `MHD -> 5-Moment -> Hermite`).
+- Time interpolation of the primary state during subcycling, for each edge where both
+  `config.time_interp_mhd` and the edge's own `time_interp_mhd` are `true`.
 - Unified 4-phase N-solver `regrid_coupled!` (snapshot all → regrid primary once → regrid
   all secondaries/children → rebuild masks, `owner_id`, `sdf_weights`, and union mask).
 - Rank-independent `save_checkpoint!` / `load_checkpoint!` across all tiers.
@@ -96,6 +97,15 @@ end
 @inline _normalize_edge(e::CouplingEdge) = e
 @inline _normalize_edge(sim::AbstractSharedGridCoupling) = CouplingEdge(sim)
 
+# Edges interpolate from their own `snapshot` field, but only the multi-region driver
+# advances (and snapshots) the primary, so both must be the same object. Pairs with a
+# private snapshot type do not interpolate and keep their own. A nested
+# child has a different primary and snapshots it in its own `step!`.
+function _share_snapshot!(sim::AbstractSharedGridCoupling, snap::SnapT) where {SnapT}
+    sim.snapshot isa SnapT && (sim.snapshot = snap)
+    return sim
+end
+
 function MultiRegionCoupledSimulation(
         primary::Primary,
         edges_in::Union{Tuple, AbstractVector};
@@ -104,6 +114,7 @@ function MultiRegionCoupledSimulation(
     isempty(edges_in) && throw(ArgumentError("MultiRegionCoupledSimulation requires at least one CouplingEdge."))
     edges = Tuple(_normalize_edge(e) for e in edges_in)
     pg = grid(primary)
+    _require_host_grid(pg, "Multi-region")
     for (idx, e) in enumerate(edges)
         verify_shared_grid(pg, grid(e.sim))
         primary_solver(e.sim) === primary || throw(
@@ -112,7 +123,10 @@ function MultiRegionCoupledSimulation(
     end
     snap = _new_primary_snapshot(primary)
     invalidate_snapshot!(snap)
-    oid = _empty_region_mask(pg)
+    for e in edges
+        _share_snapshot!(e.sim, snap)
+    end
+    oid = AMReX.JliMultiFabAllocated[]
     msim = MultiRegionCoupledSimulation{Primary, typeof(edges), typeof(snap), typeof(oid)}(
         primary, edges, config, snap,
         oid, false,
@@ -326,13 +340,12 @@ _load_child_checkpoint!(c::MultiRegionCoupledSimulation, dir::AbstractString) =
 
 function save_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractString)::String
     d = String(dir)
-    pg = grid(msim.primary)
     mkpath(d)
     _save_primary_checkpoint!(msim.primary, joinpath(d, "primary"))
     for (i, edge) in enumerate(msim.edges)
         _save_edge_checkpoint!(edge, joinpath(d, "edge_$i"))
     end
-    if _parallel_ioprocessor(pg)
+    if AMReX.parallel_ioprocessor()
         hdr = joinpath(d, "Header")
         tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
         try
@@ -348,13 +361,12 @@ function save_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractStrin
             rethrow()
         end
     end
-    _parallel_barrier(pg)
+    AMReX.parallel_barrier()
     return d
 end
 
 function load_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractString)
     d = String(dir)
-    pg = grid(msim.primary)
     hdr = joinpath(d, "Header")
     isfile(hdr) || throw(ArgumentError("MultiRegion checkpoint header not found: $hdr"))
     meta = Dict{String, String}()
@@ -376,6 +388,6 @@ function load_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractStrin
     _rebuild_multiregion_masks!(msim)
     msim.time = parse(Float64, meta["time"])
     msim.step = parse(Int, meta["step"])
-    _parallel_barrier(pg)
+    AMReX.parallel_barrier()
     return msim
 end

@@ -199,7 +199,7 @@
         fl_t1, fl_t2;
         pic_shapes = (BoxShape((0.125, 0.125, -1.0), (0.875, 0.875, 2.0)),),
         buffer_width = 0.125,
-        config = CouplingConfig(feedback_alpha = 0.5, n_subcycles = 1),
+        config = CouplingConfig(feedback_alpha = 0.5, n_subcycles = 2),
     )
     sim_t23 = CoupledMhdHermiteSimulation(
         fl_t2;
@@ -211,14 +211,16 @@
     msim_3t = MultiRegionCoupledSimulation(
         fl_t1,
         (CouplingEdge(sim_t12; name = :tier2_5m, priority = 1, child = sim_t23),);
-        config = CouplingConfig(time_interp_mhd = false),
+        config = CouplingConfig(time_interp_mhd = true),
     )
     @test msim_3t.primary.grid.amr === sim_t23.secondary.grid.amr
+    @test sim_t12.snapshot === msim_3t.snapshot
+    @test sim_t23.snapshot !== msim_3t.snapshot
     step!(msim_3t, 0.0002)
     step!(msim_3t, 0.0002)
     @test msim_3t.step == 2
-    @test fl_t2.step == 2
-    @test sim_t23.step == 2
+    @test fl_t2.step == 4
+    @test sim_t23.step == 4
     ok_3t = true
     AMReX.each_fab(fl_t1.state_new[1]) do _, vbx, arr
         rx, ry, rz = AMReX.bounds(vbx)
@@ -227,4 +229,44 @@
         end
     end
     @test ok_3t
+
+    # 4. A single-edge multi-region run reproduces the plain two-solver run, including time
+    #    interpolation of the primary while subcycling
+    function _run_single_edge(; multi::Bool, interp::Bool)
+        fl_a = FluidSolver(FluidGrid(gcfg_ov), MhdPhysics(MhdEq); solver_cfg = scfg_m, bc_cfg = bc_per)
+        fg_b = FluidGrid(fl_a.grid.amr, gcfg_ov)
+        fl_b = FluidSolver(fg_b, MhdPhysics(MhdEq); solver_cfg = scfg_m, bc_cfg = bc_per)
+        init_state!(
+            fl_a, (x, y, z) -> SVector(1.0 + 0.3 * sinpi(2x), 0.5, 0.0, 0.0, 0.0, 0.1, 0.5, 0.5);
+            is_primitive = true,
+        )
+        cfg = CouplingConfig(feedback_alpha = 0.5, n_subcycles = 2, time_interp_mhd = interp)
+        pair = CoupledFluidSimulation(
+            fl_a, fl_b;
+            pic_shapes = (BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0)),),
+            buffer_width = 0.125, config = cfg,
+        )
+        sim = multi ? MultiRegionCoupledSimulation(fl_a, (CouplingEdge(pair),); config = cfg) : pair
+        for _ in 1:3
+            step!(sim, 0.01)
+        end
+        rho = Float64[]
+        for fl in (fl_a, fl_b)
+            AMReX.each_fab(fl.state_new[1]) do _, vbx, arr
+                rx, ry, rz = AMReX.bounds(vbx)
+                append!(rho, arr[i, j, k, iRho(MhdEq)] for i in rx, j in ry, k in rz)
+            end
+        end
+        return rho
+    end
+    rho_pair = _run_single_edge(; multi = false, interp = true)
+    @test _run_single_edge(; multi = true, interp = true) ≈ rho_pair rtol = 1.0e-13
+    @test !isapprox(_run_single_edge(; multi = true, interp = false), rho_pair; rtol = 1.0e-6)
+
+    # 5. CPU-only couplings refuse a GPU grid up front instead of dereferencing device pointers
+    fg_gpu = FluidGrid((f === :is_gpu ? true : getfield(fg_p, f) for f in fieldnames(FluidGrid))...)
+    fl_gpu = FluidSolver(fg_gpu, MhdPhysics(MhdEq); solver_cfg = scfg_m, bc_cfg = bc_per)
+    not_on_gpu = r"not yet supported on GPU"
+    @test_throws not_on_gpu CoupledFluidSimulation(fl_gpu, fl_e1)
+    @test_throws not_on_gpu MultiRegionCoupledSimulation(fl_gpu, (CouplingEdge(sim_o1),))
 end

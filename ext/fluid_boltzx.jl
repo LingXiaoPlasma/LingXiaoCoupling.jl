@@ -34,7 +34,7 @@ end
 
 function _ensure_boltzx_buffers!(state::MhdBoltzXAdapterState, vgrid::DGGrid, nn::Int)
     nlev = n_levels(vgrid)
-    if length(state.seed_n) != nlev || AMReX.box_array(state.seed_n[1]) != AMReX.box_array(vgrid, 0)
+    if !_matches_grid_layout(state.seed_n, vgrid)
         alloc_v() = [AMReX.allocate_cell_mf(vgrid.amr, l, nn, 0; init_val = 0.0) for l in 0:(nlev - 1)]
         state.seed_n = alloc_v()
         state.seed_ux = alloc_v()
@@ -53,6 +53,13 @@ function _ensure_boltzx_buffers!(state::MhdBoltzXAdapterState, vgrid::DGGrid, nn
         state.mom_pyz = alloc_v()
     end
     return state
+end
+
+function _reset_adapter_buffers_after_load!(
+        sim::CoupledSimulation{<:FluidSolver, <:BoltzXSimulation},
+    )
+    empty!(sim.adapter_state.seed_n) # sentinel: reallocates every `seed_*` / `mom_*` buffer
+    return nothing
 end
 
 @inline function _bv_val(a0, a1, i::Int, j::Int, k::Int, c::Int, t::Float64, has_snap::Bool)::Float64
@@ -236,9 +243,9 @@ end
         vlasov::LingXiaoBoltzX.Simulation;
         pic_shapes = (),
         region = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
     ) -> CoupledSimulation
@@ -249,11 +256,11 @@ Wrap an existing `FluidSolver` and `LingXiaoBoltzX.Simulation` sharing the ident
 function CoupledSimulation(
         fluid::FluidSolver{Eq},
         vlasov::BoltzXSimulation{ND};
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(; blend_width = Float64(blend_width)),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
     ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
@@ -263,22 +270,22 @@ function CoupledSimulation(
             "Spatial dimension mismatch: FluidSolver has ND=$(fluid.grid.ndim), BoltzX has ND=$ND."
         )
     )
-    validate_coupling_config(config)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width, blend_width = blend_width,
+    )
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, vlasov.units; primary_phys = fluid.phys, secondary_kind = :boltzx) :
         unit_bridge
     state = MhdBoltzXAdapterState()
     sim = CoupledSimulation{typeof(fluid), typeof(vlasov), typeof(reg.shapes), MhdBoltzXAdapterState}(
-        fluid, vlasov, reg, config, bridge,
+        fluid, vlasov, reg, cfg, bridge,
         AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
     mark_coupling_region!(
         fluid.grid.cell_status, fluid.grid, reg;
-        levels = active_coupling_levels(fluid.grid, config),
+        levels = active_coupling_levels(fluid.grid, cfg),
     )
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
     if has_b0(fluid.phys)
@@ -311,11 +318,11 @@ function CoupledMhdBoltzXSimulation(
         cfl::Real = 0.35,
         n_subcycles::Int = 4,
         use_limiter::Bool = true,
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         vlasov_units::Union{Nothing, LingXiaoBase.AbstractUnitSystem} = nothing,
@@ -334,13 +341,11 @@ function CoupledMhdBoltzXSimulation(
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, vunits; primary_phys = fluid.phys, secondary_kind = :boltzx) :
         unit_bridge
-    cfg = config === nothing ?
-        CouplingConfig(; feedback_alpha = Float64(feedback_alpha), blend_width = Float64(blend_width)) :
-        config
-    validate_coupling_config(cfg)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = cfg.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width,
+        blend_width = blend_width, feedback_alpha = feedback_alpha,
+    )
 
     dgrid = DGGrid{ND}(
         fluid.grid.amr, nv3, vb3;
@@ -1178,12 +1183,11 @@ function sync_kinetic_to_fluid!(
         fgrid = fluid.grid
         vgrid = vlasov.grid
         phys = fluid.phys
-        nlev = n_levels(fgrid)
         _ensure_boltzx_buffers!(state, vgrid, vlasov.fields.n_nodes)
         w_gll = vlasov.basis_f64.w
         has_fb0 = has_b0(phys)
         has_vb0 = vlasov.fields.has_B0
-        has_blend = sim.config.blend_width > 0.0 && length(sim.sdf_weights) == nlev
+        has_blend = !isempty(sim.sdf_weights)
         bridge = sim.unit_bridge
         alpha_f = Float64(alpha)
         pe_eq = (vlasov.electron_model === :pe)
@@ -1356,6 +1360,7 @@ function regrid_secondary!(
     end
 
     reallocate_fields!(vlasov)
+    _reset_adapter_buffers_after_load!(sim)
     mark_coupling_region!(
         coupling_region_mask(sim), fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, sim.config),
@@ -1414,4 +1419,3 @@ function regrid_secondary!(
     sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = !preserve)
     return sim
 end
-
