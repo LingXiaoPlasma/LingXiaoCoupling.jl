@@ -78,7 +78,7 @@ function _inherit_pic_b0(phys, bridge::UnitBridge)
     has_b0(phys) || return nothing
     if hasfield(typeof(phys), :b0_field)
         bf = getfield(phys, :b0_field)
-        bf !== nothing && return IntrinsicBField(; extra = ScaledMagneticField(bf, bridge.s_B))
+        bf !== nothing && return IntrinsicBField(; extra = bridge.s_B * bf)
     end
     if hasfield(typeof(phys), :dipole_center) && hasfield(typeof(phys), :dipole_moment)
         dc = phys.dipole_center

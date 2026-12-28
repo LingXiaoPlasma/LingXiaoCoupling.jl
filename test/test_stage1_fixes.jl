@@ -110,7 +110,7 @@ using LingXiaoFluid: LingXiaoFluid
     update_dynamic_region!(sim_hm, [BoxShape((0.125, 0.125, -1.0), (0.875, 0.875, 2.0))])
     @test step!(sim_hm, 0.0001) == 0.0001
 
-    # 5. BoltzX checkpoint + dynamic region + B0 inheritance
+    # 5. BoltzX checkpoint + dynamic region
     fg_bx = FluidGrid(gcfg_2d)
     fl_bx = FluidSolver(fg_bx, MhdPhysics(MhdEq; gamma = 5.0 / 3.0); solver_cfg = scfg_m1, bc_cfg = bc_per)
     init_state!(fl_bx, (x, y, z) -> SVector(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5); is_primitive = true)
@@ -122,6 +122,18 @@ using LingXiaoFluid: LingXiaoFluid
     )
     update_dynamic_region!(sim_bx, [BoxShape((0.125, 0.125, -1.0), (0.875, 0.875, 2.0))])
     @test step!(sim_bx, 0.0005) == 0.0005
+
+    # Hybrid-PIC inherits the fluid's analytic B0 in PIC units
+    b0_dip = LingXiaoBase.Dipole(SVector(0.0, 0.0, 0.1)) + LingXiaoBase.UniformField(SVector(0.1, 0.2, 0.3))
+    fl_b0 = FluidSolver(FluidGrid(gcfg_2d), MhdPhysics(MhdEq; b0_field = b0_dip); solver_cfg = scfg_m1, bc_cfg = bc_per)
+    init_state!(fl_b0, (x, y, z) -> SVector(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5); is_primitive = true)
+    sim_b0 = CoupledMhdPicSimulation(
+        fl_b0, [SpeciesConfig(charge = 1.0, mass = 1.0, ppc = (1, 1, 1), density = 1.0, u_th = (0.1, 0.1, 0.1))];
+        pic_shapes = (BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0)),),
+        unit_bridge = UnitBridge(; s_B = 2.5),
+    )
+    x_b0 = (0.3, 0.6, 0.5)
+    @test LingXiaoPIC.eval_b0(sim_b0.pic.b0.field, x_b0...) ≈ 2.5 * b0_dip(x_b0...) rtol = 1.0e-14
 
     # 6. FluidSolver load_checkpoint! with restore_hierarchy = false
     mktempdir() do tmpdir

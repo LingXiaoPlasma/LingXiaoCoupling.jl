@@ -7,7 +7,7 @@ import LingXiaoBase: couple!, extract_pic_coupling_state!, inject_pic_feedback!,
     mark_pic_region!, regrid_coupled!, step!
 using LingXiaoCoupling: CouplingConfig,
     CouplingRegion, MhdFullPicAdapterState, MhdPicAdapterState, MhdTimeSnapshot,
-    ScaledMagneticField, UnitBridge, _DYN_NEW_CELL_BIT, _default_pic_physical_units,
+    UnitBridge, _DYN_NEW_CELL_BIT, _default_pic_physical_units,
     _ensure_sdf_weights!,
     _gpu_copy_fluid_B_Pe_to_hybrid!, _gpu_copy_fluid_B_to_fullpic!,
     _gpu_copy_fluid_E_to_node_mf!, _gpu_fill_fullpic_mhd_seed!,

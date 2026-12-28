@@ -7,7 +7,7 @@ pure-Julia grid solvers) via symmetric package extensions.
 """
 module LingXiaoCoupling
 
-using LingXiaoBase: AbstractCoupledSimulation, AbstractGeoShape, AbstractMagneticField,
+using LingXiaoBase: AbstractCoupledSimulation, AbstractGeoShape,
     AbstractPlasmaGrid, AbstractPlasmaUnits, AbstractRegionDetector, Bit, BoxShape,
     DynamicRegionShape, LingXiaoBase, MhdUnits, NormalizedUnits, PhysicalUnits,
     grid, set_boxes!, signed_distance, simulation_step, simulation_time

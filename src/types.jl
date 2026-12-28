@@ -2,22 +2,6 @@
 # Pure-Julia Parameterized Snapshot, Adapter, Detector & Coupling Container Types
 # ==============================================================================
 
-"""
-    ScaledMagneticField(field, scale::Real) <: AbstractMagneticField
-
-Lightweight wrapper multiplying an underlying `AbstractMagneticField` by scalar `scale`
-(used to bridge magnetic field unit systems across coupled solvers).
-"""
-struct ScaledMagneticField{F <: AbstractMagneticField} <: AbstractMagneticField
-    field::F
-    scale::Float64
-end
-
-@inline function (s::ScaledMagneticField)(x::Real, y::Real, z::Real)
-    b = s.field(Float64(x), Float64(y), Float64(z))
-    return (Float64(b[1]) * s.scale, Float64(b[2]) * s.scale, Float64(b[3]) * s.scale)
-end
-
 # ------------------------------------------------------------------------------
 # Temporal Interpolation Snapshots
 # ------------------------------------------------------------------------------
