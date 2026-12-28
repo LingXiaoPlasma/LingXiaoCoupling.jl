@@ -14,3 +14,5 @@ jobs:
       ranks: '[1, 2]'
       script: 'test/test_mpi.jl'
       registry-url: 'https://github.com/LingXiaoPlasma/LingXiaoRegistry.git'
+    secrets:
+      ORG_TOKEN: ${{ secrets.LINGXIAO_ORG_TOKEN }}

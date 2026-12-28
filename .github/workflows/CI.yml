@@ -14,3 +14,5 @@ jobs:
       os-list: '["ubuntu-latest"]'
       run-runic: true
       registry-url: 'https://github.com/LingXiaoPlasma/LingXiaoRegistry.git'
+    secrets:
+      ORG_TOKEN: ${{ secrets.LINGXIAO_ORG_TOKEN }}
