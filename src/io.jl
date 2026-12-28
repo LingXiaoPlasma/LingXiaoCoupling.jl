@@ -1,5 +1,5 @@
 # ==============================================================================
-# Pure-Julia Rank-Independent Coupled Simulation Checkpoint & Restart
+# Rank-Independent Coupled Simulation Checkpoint & Restart
 # ==============================================================================
 
 _coupled_type_tag(::CoupledMhdPicSimulation) = "CoupledMhdPicSimulation"
@@ -106,12 +106,11 @@ Save a rank-independent coupled restart checkpoint into `dir`:
 """
 function save_checkpoint!(sim::AbstractCoupledSimulation, dir::AbstractString)::String
     d = String(dir)
-    pg = grid(sim)
     mkpath(d)
     _save_primary_checkpoint!(primary_solver(sim), joinpath(d, "fluid"))
     _save_secondary_checkpoint!(secondary_solver(sim), joinpath(d, "kinetic"))
 
-    if _parallel_ioprocessor(pg)
+    if AMReX.parallel_ioprocessor()
         hdr = joinpath(d, "Header")
         tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
         try
@@ -128,7 +127,7 @@ function save_checkpoint!(sim::AbstractCoupledSimulation, dir::AbstractString)::
             rethrow()
         end
     end
-    _parallel_barrier(pg)
+    AMReX.parallel_barrier()
     return d
 end
 

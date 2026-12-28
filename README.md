@@ -2,13 +2,13 @@
 
 # LingXiaoCoupling.jl
 
-Pure-Julia multi-solver coupling orchestrator for the **LingXiaoPlasma** (**灵鸮 / 凌霄**, *Língxiāo*) ecosystem. Core dependencies are strictly pure Julia (`LingXiaoBase`, `LingXiaoIO`, `PrecompileTools`, `TimerOutputs`); `AMReX`, `LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`, space-weather models, and GPU kernels load lazily via 17 symmetric package extensions.
+Multi-solver coupling orchestrator for the **LingXiaoPlasma** (**灵鸮 / 凌霄**, *Língxiāo*) ecosystem. All solvers share one `AMReX` grid hierarchy; `LingXiaoFluid`, `LingXiaoPIC`, `LingXiaoBoltzX`, `LingXiaoHermite`, space-weather models, and GPU kernels load lazily via package extensions.
 
 ## Features
 
-- **Pure-Julia Core & Symmetric Extensions**:
-  - `AbstractSharedGridCoupling` (`<: LingXiaoBase.AbstractCoupledSimulation`), `CoupledSimulation`, `MultiRegionCoupledSimulation`, `CouplingEdge`, `CouplingRegion`, `CouplingConfig`, `UnitBridge` (`build_unit_bridge`), and `fv_to_dg_gll!` / `dg_gll_to_fv` work on any `AbstractPlasmaGrid` without loading C++ `AMReX`.
-  - Symmetric grid (`AMReXExt`, `AMReXKAExt`), single-solver (`FluidExt`, `PICExt`, `BoltzXExt`, `HermiteExt`), and cross-package pair extensions (`FluidPICExt`, `FluidBoltzXExt`, `FluidHermiteExt`, `BoltzXPICExt`, `BoltzXHermiteExt`, plus KA GPU and space-weather extensions).
+- **Core & Symmetric Extensions**:
+  - `AbstractSharedGridCoupling` (`<: LingXiaoBase.AbstractCoupledSimulation`), `CoupledSimulation`, `MultiRegionCoupledSimulation`, `CouplingEdge`, `CouplingRegion`, `CouplingConfig`, `UnitBridge` (`build_unit_bridge`), and `fv_to_dg_gll!` / `dg_gll_to_fv`, plus the shared-grid backend (region masks, SDF weights, dynamic regions, load balancing).
+  - Single-solver (`FluidExt`, `PICExt`, `BoltzXExt`, `HermiteExt`), and cross-package pair extensions (`FluidPICExt`, `FluidBoltzXExt`, `FluidHermiteExt`, `BoltzXPICExt`, `BoltzXHermiteExt`, plus GPU and space-weather extensions).
 - **In-Package Coupling**:
   - **`LingXiaoFluid ↔ LingXiaoFluid`** (`LingXiaoCouplingFluidExt`): homogeneous pairs, heterogeneous single-fluid MHD (`MhdEq`, `MhdHypEq`, `MhdPeEq`, `MhdHypPeEq`, `MhdAnisoPEq`, `MhdMultiSpeciesEq`), moment-Maxwell hierarchy (`Five ↔ Six ↔ TenMomentEq` with exact gyrotropic tensor rotation & `c_light` bridge), `MultiIonEq ↔ MultiIonEq`, `MultiIonEq ↔ Five/Six/TenMomentEq`, and reversed-fidelity multi-fluid → MHD. Supports both exterior pinning and opt-in active-cell masking.
   - **`LingXiaoPIC ↔ LingXiaoPIC`** (`LingXiaoCouplingPICExt`): `Hybrid ↔ FullPIC`, `ImplicitPIC ↔ ExplicitPIC` (both directions), and homogeneous `Implicit`, `Explicit`, and `Hybrid` pairs.

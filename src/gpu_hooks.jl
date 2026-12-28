@@ -1,8 +1,8 @@
 # ==============================================================================
-# GPU Backend Extension Hook Declarations (Pure-Julia; zero AMReX dependency)
+# GPU Backend Extension Hook Declarations
 # ==============================================================================
 
-# Shared AMReX GPU Extension Hooks (implemented by LingXiaoCouplingAMReXKAExt)
+# Shared GPU Extension Hooks (implemented by LingXiaoCouplingAMReXKAExt)
 function _gpu_compute_box_cell_costs! end
 
 # Fluid + PIC GPU Extension Hooks (implemented by LingXiaoCouplingFluidPICKAExt)

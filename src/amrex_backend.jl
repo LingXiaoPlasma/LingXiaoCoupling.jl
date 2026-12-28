@@ -1,45 +1,33 @@
-module LingXiaoCouplingAMReXExt
-
-using AMReX: AMReX, cell_center, n_levels
-using LingXiaoBase: AbstractAMReXGrid, AbstractRegionDetector, Bit, BoxShape,
-    DynamicRegionShape, LingXiaoBase, amr_core, grid, mark_region_bits!, ndim_spatial,
-    parallel_for_cells!, primary_solver, secondary_solver, set_boxes!, sync_region_bits!
-using LingXiaoCoupling: AbstractSharedGridCoupling, CoupledMhdPicSimulation,
-    CoupledSimulation, CouplingConfig, CouplingRegion, LoadBalanceWeights,
-    MultiRegionCoupledSimulation, _COUPLING_AB_MASK, _DYN_NEW_CELL_BIT,
-    _gpu_compute_box_cell_costs!,
-    _mark_pic_node_region!, _migrate_fluid_after_dmap!,
-    _prepare_regrid_secondary_snapshot!, _snapshot_primary_for_dmap, _union_sdf,
-    coupling_region, detect_kinetic_boxes, mark_pic_region!,
-    regrid_secondary!, sync_fluid_to_kinetic_fields!
-import LingXiaoCoupling: _allocate_owned_region_mask, _box_bounds, _clear_new_cells_bit!,
-    _empty_region_mask, _empty_sdf_weights, _ensure_sdf_weights!,
-    _find_dynamic_shape, _is_gpu_grid, _make_box_shape, _matches_grid_layout,
-    _parallel_barrier,
-    _parallel_ioprocessor, _parallel_reduce_max_bool, _rebuild_multiregion_masks!,
-    _snapshot_kinetic_occupancy, _tag_new_cells_bit!, _update_pic_dynamic_delta!,
-    active_coupling_levels,
-    compute_box_costs, compute_load_imbalance, compute_sdf_weights!, interp_state,
-    invalidate_snapshot!, mark_coupling_region!, rebalance_coupled!, shared_amr,
-    update_dynamic_region!, verify_shared_grid
-using TimerOutputs: @timeit
+# ==============================================================================
+# Shared AMReX Grid Backend: Region Masks, SDF Weights, Dynamic Regions, Load Balancing
+# ==============================================================================
 
 const _DYN_NEW_CELL_MASK = Int32(1) << _DYN_NEW_CELL_BIT
-
-# ------------------------------------------------------------------------------
-# Grid-Backend Primitives for AbstractAMReXGrid
-# ------------------------------------------------------------------------------
 
 @inline _is_gpu_grid(g::AbstractAMReXGrid)::Bool =
     hasfield(typeof(g), :is_gpu) ? Bool(getfield(g, :is_gpu)) : AMReX.is_gpu_build()
 
-@inline _empty_sdf_weights(::AbstractAMReXGrid) = AMReX.JlMultiFabAllocated[]
-@inline _empty_region_mask(::AbstractAMReXGrid) = AMReX.JliMultiFabAllocated[]
-@inline _parallel_ioprocessor(::AbstractAMReXGrid)::Bool = Bool(AMReX.parallel_ioprocessor())
-@inline _parallel_barrier(::AbstractAMReXGrid) = AMReX.parallel_barrier()
-@inline _parallel_reduce_max_bool(::AbstractAMReXGrid, val::Bool)::Bool =
-    AMReX.parallel_reduce_max_real(val ? 1.0 : 0.0) > 0.5
+# For couplings that loop over cells on the host and have no KernelAbstractions path: on a
+# GPU grid those loops would dereference device pointers.
+function _require_host_grid(g, label::AbstractString)
+    _is_gpu_grid(g) && throw(
+        ArgumentError("$label coupling is not yet supported on GPU grids; run it with a CPU AMReX build.")
+    )
+    return nothing
+end
 
+function _default_region_mask(primary)
+    pg = grid(primary)
+    hasfield(typeof(pg), :cell_status) && return getfield(pg, :cell_status)
+    return AMReX.JliMultiFabAllocated[]
+end
+
+"""
+    verify_shared_grid(g1, g2) -> Bool
+
+Return `true` if `g1` and `g2` wrap the identical `AMReX.AmrCore`; throw an `ArgumentError`
+otherwise.
+"""
 function verify_shared_grid(g1::AbstractAMReXGrid, g2::AbstractAMReXGrid)::Bool
     amr_core(g1) === amr_core(g2) || throw(
         ArgumentError(
@@ -49,8 +37,19 @@ function verify_shared_grid(g1::AbstractAMReXGrid, g2::AbstractAMReXGrid)::Bool
     return true
 end
 
+"""
+    shared_amr(sim::AbstractSharedGridCoupling)
+
+Return the `AMReX.AmrCore` shared by all solvers of `sim`.
+"""
 @inline shared_amr(sim::AbstractSharedGridCoupling) = amr_core(grid(sim))
 
+"""
+    active_coupling_levels(g, cfg::CouplingConfig) -> UnitRange{Int}
+
+Return the 0-based AMR level range coupled under `cfg.coupling_levels` and
+`cfg.min_coupling_level`.
+"""
 @inline function active_coupling_levels(g::AbstractAMReXGrid, cfg::CouplingConfig)::UnitRange{Int}
     nlev = n_levels(g)
     if cfg.coupling_levels === :finest
@@ -61,6 +60,11 @@ end
     return lo:(nlev - 1)
 end
 
+"""
+    mark_coupling_region!(primary_cs, [secondary_cs,] g, region::CouplingRegion; kwargs...)
+
+Mark active and buffer coupling bits on cell-status masks for `region`.
+"""
 function mark_coupling_region!(
         cs::AbstractVector{<:AMReX.JliMultiFab},
         g::AbstractAMReXGrid,
@@ -140,6 +144,14 @@ function _same_ranks(a::AMReX.JlDistributionMapping, b::AMReX.JlDistributionMapp
     return true
 end
 
+"""
+    _matches_grid_layout(mf, g, lev; nodal = false) -> Bool
+    _matches_grid_layout(mfs::AbstractVector, g; nodal = false) -> Bool
+
+Whether cached grid data still lives on the current boxes *and* rank assignment of `g`
+(on every level, for a per-level vector). The answer is identical on all MPI ranks, so it
+can guard collective reallocation.
+"""
 function _matches_grid_layout(
         mf::AMReX.JlMultiFab, g::AbstractAMReXGrid, lev::Integer; nodal::Bool = false,
     )::Bool
@@ -166,6 +178,11 @@ end
     return nothing
 end
 
+"""
+    compute_sdf_weights!(weights_mfs, g, region::CouplingRegion)
+
+Populate smooth \$C^1\$ cosine SDF weights across `region.blend_width`.
+"""
 function compute_sdf_weights!(
         weights_mfs::AbstractVector{<:AMReX.JlMultiFab},
         g::AbstractAMReXGrid,
@@ -213,22 +230,6 @@ function _ensure_sdf_weights!(
     return sdf_weights
 end
 
-@inline function interp_state(
-        u0::AMReX.Array4View,
-        u1::AMReX.Array4View,
-        i::Int, j::Int, k::Int, c::Int,
-        theta::Float64,
-    )::Float64
-    @inbounds return (1.0 - theta) * u0[i, j, k, c] + theta * u1[i, j, k, c]
-end
-
-@inline function interp_state(
-        u1::AMReX.Array4View,
-        i::Int, j::Int, k::Int, c::Int,
-    )::Float64
-    @inbounds return u1[i, j, k, c]
-end
-
 # ------------------------------------------------------------------------------
 # MultiRegionCoupledSimulation Mask & Owner Arbitration Helpers
 # ------------------------------------------------------------------------------
@@ -261,7 +262,6 @@ end
 
 function _rebuild_multiregion_masks!(msim::MultiRegionCoupledSimulation)
     pg = grid(msim.primary)
-    pg isa AbstractAMReXGrid || return msim
     nlev = n_levels(pg)
     amr = amr_core(pg)
     n_edges = length(msim.edges)
@@ -312,7 +312,7 @@ function _rebuild_multiregion_masks!(msim::MultiRegionCoupledSimulation)
         owner[lev + 1] = o_mf
     end
     msim.owner_id = owner
-    msim.has_overlap = _parallel_reduce_max_bool(pg, local_overlap)
+    msim.has_overlap = AMReX.parallel_reduce_max_real(local_overlap ? 1.0 : 0.0) > 0.5
 
     # 3. Union of active/buffer bits onto primary.grid.cell_status (preserving all other bits!)
     if hasfield(typeof(pg), :cell_status) && !isempty(getfield(pg, :cell_status))
@@ -403,6 +403,14 @@ function _update_pic_dynamic_delta!(
     return nothing
 end
 
+"""
+    update_dynamic_region!(sim::AbstractSharedGridCoupling, source;
+                           pad_cells = 1, merge_distance = 0.0, max_boxes = 32,
+                           reseed_new_cells = true, prune_deactivated = true) -> Vector{BoxShape{Float64}}
+
+Update the `DynamicRegionShape` inside `coupling_region(sim)` using either an
+`AbstractRegionDetector` or an explicit vector of `BoxShape`s.
+"""
 function update_dynamic_region!(
         sim::AbstractSharedGridCoupling,
         source;
@@ -427,7 +435,7 @@ function update_dynamic_region!(
             let (lo, hi) = _box_bounds(b)
                 _make_box_shape(Float64.(Tuple(lo)), Float64.(Tuple(hi)))
             end
-            for b in source
+                for b in source
         ]
     else
         throw(ArgumentError("update_dynamic_region!: expected AbstractRegionDetector or Vector{<:BoxShape}, got $(typeof(source))"))
@@ -460,6 +468,12 @@ function update_dynamic_region!(
     return boxes
 end
 
+"""
+    compute_box_costs(sim::AbstractSharedGridCoupling, lev::Integer,
+                      weights::LoadBalanceWeights = LoadBalanceWeights()) -> Vector{Float64}
+
+Compute MPI-global computational cost weights per box at AMR level `lev`.
+"""
 function compute_box_costs(
         sim::AbstractSharedGridCoupling,
         lev::Integer,
@@ -529,6 +543,12 @@ function compute_box_costs(
     return costs
 end
 
+"""
+    compute_load_imbalance(sim::AbstractSharedGridCoupling,
+                           weights::LoadBalanceWeights = LoadBalanceWeights())
+
+Compute per-rank load and global imbalance ratio `max_load / mean_load`.
+"""
 function compute_load_imbalance(
         sim::AbstractSharedGridCoupling,
         weights::LoadBalanceWeights = LoadBalanceWeights(),
@@ -558,6 +578,14 @@ function compute_load_imbalance(
     return (imbalance = imb, min_load = min_l, max_load = max_l, mean_load = mean_l, rank_load = rank_load)
 end
 
+"""
+    rebalance_coupled!(sim::AbstractSharedGridCoupling;
+                       weights::LoadBalanceWeights = LoadBalanceWeights(),
+                       method::Symbol = :knapsack,
+                       threshold::Real = 1.1) -> Bool
+
+Repartition the shared `AMReX.AmrCore` `DistributionMapping` using kinetic-weighted box costs.
+"""
 function rebalance_coupled!(
         sim::AbstractSharedGridCoupling;
         weights::LoadBalanceWeights = LoadBalanceWeights(),
@@ -600,5 +628,3 @@ function rebalance_coupled!(
     end
     return true
 end
-
-end # module LingXiaoCouplingAMReXExt

@@ -1,6 +1,5 @@
 # ==============================================================================
 # MultiRegionCoupledSimulation: N-Solver & 3-Tier Nested Shared-Grid Hierarchy
-# Pure-Julia orchestration; grid-specific mask/owner operations live in extensions.
 # ==============================================================================
 
 const _COUPLING_AB_MASK = (Int32(1) << Bit.iKineticActive_) | (Int32(1) << Bit.iKineticBuffer_)
@@ -49,7 +48,7 @@ function CouplingEdge(
             )
         )
     end
-    rmask = _empty_region_mask(grid(sim))
+    rmask = AMReX.JliMultiFabAllocated[]
     return CouplingEdge{CS, Ch, typeof(rmask)}(sim, name, Int(priority), child, rmask)
 end
 
@@ -127,7 +126,7 @@ function MultiRegionCoupledSimulation(
     for e in edges
         _share_snapshot!(e.sim, snap)
     end
-    oid = _empty_region_mask(pg)
+    oid = AMReX.JliMultiFabAllocated[]
     msim = MultiRegionCoupledSimulation{Primary, typeof(edges), typeof(snap), typeof(oid)}(
         primary, edges, config, snap,
         oid, false,
@@ -341,13 +340,12 @@ _load_child_checkpoint!(c::MultiRegionCoupledSimulation, dir::AbstractString) =
 
 function save_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractString)::String
     d = String(dir)
-    pg = grid(msim.primary)
     mkpath(d)
     _save_primary_checkpoint!(msim.primary, joinpath(d, "primary"))
     for (i, edge) in enumerate(msim.edges)
         _save_edge_checkpoint!(edge, joinpath(d, "edge_$i"))
     end
-    if _parallel_ioprocessor(pg)
+    if AMReX.parallel_ioprocessor()
         hdr = joinpath(d, "Header")
         tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
         try
@@ -363,13 +361,12 @@ function save_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractStrin
             rethrow()
         end
     end
-    _parallel_barrier(pg)
+    AMReX.parallel_barrier()
     return d
 end
 
 function load_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractString)
     d = String(dir)
-    pg = grid(msim.primary)
     hdr = joinpath(d, "Header")
     isfile(hdr) || throw(ArgumentError("MultiRegion checkpoint header not found: $hdr"))
     meta = Dict{String, String}()
@@ -391,6 +388,6 @@ function load_checkpoint!(msim::MultiRegionCoupledSimulation, dir::AbstractStrin
     _rebuild_multiregion_masks!(msim)
     msim.time = parse(Float64, meta["time"])
     msim.step = parse(Int, meta["step"])
-    _parallel_barrier(pg)
+    AMReX.parallel_barrier()
     return msim
 end

@@ -4,13 +4,13 @@ authors = ["Hongyang Zhou <hyzhou@umich.edu> and contributors"]
 version = "0.1.0"
 
 [deps]
+AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
 LingXiaoBase = "3b7e07d8-8b1b-46b8-9a97-da9cf6c28375"
 LingXiaoIO = "fc646fdc-dc5a-4f1f-b6ce-ba8261dcbc48"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 
 [weakdeps]
-AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 IonosphereElectrodynamics = "8a2b5c6d-3e4f-4a9b-8c5d-6e7f8a9b0c1d"
@@ -21,23 +21,22 @@ LingXiaoHermite = "c8d5a210-9e4b-4c23-8b6d-4f7e3a9c2b51"
 LingXiaoPIC = "f2e81a34-5c6b-4e8d-9a2f-1b3c5d7e9f01"
 
 [extensions]
-LingXiaoCouplingAMReXExt = "AMReX"
-LingXiaoCouplingAMReXKAExt = ["AMReX", "KernelAbstractions", "Adapt"]
-LingXiaoCouplingFluidExt = ["AMReX", "LingXiaoFluid"]
-LingXiaoCouplingPICExt = ["AMReX", "LingXiaoPIC"]
-LingXiaoCouplingBoltzXExt = ["AMReX", "LingXiaoBoltzX"]
-LingXiaoCouplingHermiteExt = ["AMReX", "LingXiaoHermite"]
-LingXiaoCouplingFluidPICExt = ["AMReX", "LingXiaoFluid", "LingXiaoPIC"]
-LingXiaoCouplingFluidBoltzXExt = ["AMReX", "LingXiaoFluid", "LingXiaoBoltzX"]
-LingXiaoCouplingFluidHermiteExt = ["AMReX", "LingXiaoFluid", "LingXiaoHermite"]
-LingXiaoCouplingBoltzXPICExt = ["AMReX", "LingXiaoBoltzX", "LingXiaoPIC"]
-LingXiaoCouplingBoltzXHermiteExt = ["AMReX", "LingXiaoBoltzX", "LingXiaoHermite"]
-LingXiaoCouplingExosphereExt = ["AMReX", "Exosphere", "LingXiaoFluid", "LingXiaoPIC"]
-LingXiaoCouplingIonosphereExt = ["AMReX", "IonosphereElectrodynamics", "LingXiaoFluid", "LingXiaoPIC"]
-LingXiaoCouplingFluidPICKAExt = ["AMReX", "LingXiaoFluid", "LingXiaoPIC", "KernelAbstractions", "Adapt"]
-LingXiaoCouplingKAIonosphereExt = ["AMReX", "LingXiaoFluid", "LingXiaoPIC", "IonosphereElectrodynamics", "KernelAbstractions", "Adapt"]
-LingXiaoCouplingFluidBoltzXKAExt = ["AMReX", "LingXiaoFluid", "LingXiaoBoltzX", "KernelAbstractions", "Adapt"]
-LingXiaoCouplingFluidHermiteKAExt = ["AMReX", "LingXiaoFluid", "LingXiaoHermite", "KernelAbstractions", "Adapt"]
+LingXiaoCouplingAMReXKAExt = ["KernelAbstractions", "Adapt"]
+LingXiaoCouplingFluidExt = "LingXiaoFluid"
+LingXiaoCouplingPICExt = "LingXiaoPIC"
+LingXiaoCouplingBoltzXExt = "LingXiaoBoltzX"
+LingXiaoCouplingHermiteExt = "LingXiaoHermite"
+LingXiaoCouplingFluidPICExt = ["LingXiaoFluid", "LingXiaoPIC"]
+LingXiaoCouplingFluidBoltzXExt = ["LingXiaoFluid", "LingXiaoBoltzX"]
+LingXiaoCouplingFluidHermiteExt = ["LingXiaoFluid", "LingXiaoHermite"]
+LingXiaoCouplingBoltzXPICExt = ["LingXiaoBoltzX", "LingXiaoPIC"]
+LingXiaoCouplingBoltzXHermiteExt = ["LingXiaoBoltzX", "LingXiaoHermite"]
+LingXiaoCouplingExosphereExt = ["Exosphere", "LingXiaoFluid", "LingXiaoPIC"]
+LingXiaoCouplingIonosphereExt = ["IonosphereElectrodynamics", "LingXiaoFluid", "LingXiaoPIC"]
+LingXiaoCouplingFluidPICKAExt = ["LingXiaoFluid", "LingXiaoPIC", "KernelAbstractions", "Adapt"]
+LingXiaoCouplingKAIonosphereExt = ["LingXiaoFluid", "LingXiaoPIC", "IonosphereElectrodynamics", "KernelAbstractions", "Adapt"]
+LingXiaoCouplingFluidBoltzXKAExt = ["LingXiaoFluid", "LingXiaoBoltzX", "KernelAbstractions", "Adapt"]
+LingXiaoCouplingFluidHermiteKAExt = ["LingXiaoFluid", "LingXiaoHermite", "KernelAbstractions", "Adapt"]
 
 [compat]
 AMReX = "0.1"
@@ -59,7 +58,6 @@ TimerOutputs = "0.5, 1"
 julia = "1.13"
 
 [extras]
-AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
 Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 IonosphereElectrodynamics = "8a2b5c6d-3e4f-4a9b-8c5d-6e7f8a9b0c1d"
 Krylov = "ba0b0d4f-ebba-5204-a429-3ac8c609bfb7"
@@ -73,4 +71,4 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["AMReX", "Exosphere", "IonosphereElectrodynamics", "Krylov", "LingXiaoBoltzX", "LingXiaoFluid", "LingXiaoHermite", "LingXiaoPIC", "LingXiaoTest", "Random", "StaticArrays", "Test"]
+test = ["Exosphere", "IonosphereElectrodynamics", "Krylov", "LingXiaoBoltzX", "LingXiaoFluid", "LingXiaoHermite", "LingXiaoPIC", "LingXiaoTest", "Random", "StaticArrays", "Test"]

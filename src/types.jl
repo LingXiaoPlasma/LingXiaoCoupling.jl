@@ -1,33 +1,10 @@
 # ==============================================================================
-# Pure-Julia Parameterized Snapshot, Adapter, Detector & Coupling Container Types
+# Parameterized Snapshot, Adapter, Detector & Coupling Container Types
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
 # Temporal Interpolation Snapshots
 # ------------------------------------------------------------------------------
-
-"""
-    NullTimeSnapshot
-
-No-op temporal snapshot placeholder for pure-Julia or stateless primary solvers.
-"""
-mutable struct NullTimeSnapshot
-    t0::Float64
-    t1::Float64
-    valid::Bool
-end
-
-NullTimeSnapshot() = NullTimeSnapshot(0.0, 0.0, false)
-
-@inline function invalidate_snapshot!(snap::NullTimeSnapshot)
-    snap.valid = false
-    return snap
-end
-
-@inline reset_snapshot_buffers!(snap::NullTimeSnapshot) = invalidate_snapshot!(snap)
-@inline snapshot_primary_state!(snap::NullTimeSnapshot, ::Any) = (snap.valid = false; snap)
-@inline set_snapshot_t1!(snap::NullTimeSnapshot, t1::Float64) = (snap.t1 = t1; snap)
-@inline _new_primary_snapshot(::Any) = NullTimeSnapshot()
 
 """
     MhdTimeSnapshot{MF}

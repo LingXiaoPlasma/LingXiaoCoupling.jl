@@ -1,12 +1,12 @@
 # ==============================================================================
-# Pure-Julia Shared-Grid Coupling Protocol & CoupledSimulation Container
+# Shared-Grid Coupling Protocol & CoupledSimulation Container
 # ==============================================================================
 
 """
     AbstractSharedGridCoupling <: AbstractCoupledSimulation
 
-Abstract supertype for multi-solver plasma simulations sharing a single grid hierarchy
-(either an `AMReX.AmrCore` mesh or a pure-Julia `AbstractPlasmaGrid`).
+Abstract supertype for multi-solver plasma simulations sharing a single
+`AMReX.AmrCore` grid hierarchy.
 
 Concrete subtypes should expose a `region::CouplingRegion` field (or specialize
 [`coupling_region`](@ref)) and a `timer::TimerOutput` field, and implement
@@ -135,8 +135,7 @@ function regrid_secondary! end
     CoupledSimulation{Primary, Secondary, S, A, SnapT, W, M} <: AbstractSharedGridCoupling
 
 Generic shared-grid coupled plasma simulation container uniting any `primary` background
-solver with any `secondary` embedded solver on either an `AMReX.AmrCore` mesh or a
-pure-Julia `AbstractPlasmaGrid`.
+solver with any `secondary` embedded solver on one `AMReX.AmrCore` mesh.
 """
 mutable struct CoupledSimulation{
         Primary,
