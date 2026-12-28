@@ -12,14 +12,12 @@ CurrentModule = LingXiaoCoupling
 | :--- | :--- | :--- |
 | `LingXiaoCouplingAMReXKAExt` | `KernelAbstractions`, `Adapt` | GPU kernel for load-balance box costs |
 | `LingXiaoCouplingFluidExt` | `LingXiaoFluid` | Fluid lifecycle hooks, detectors, and all in-package `Fluid ↔ Fluid` coupling pairs |
-| `LingXiaoCouplingPICExt` | `LingXiaoPIC` | PIC lifecycle hooks, `Hybrid ↔ FullPIC`, `FullPIC ↔ FullPIC`, and `Hybrid ↔ Hybrid` |
-| `LingXiaoCouplingBoltzXExt` | `LingXiaoBoltzX` | `BoltzXSimulation` primary/secondary lifecycle & checkpoint hooks |
-| `LingXiaoCouplingHermiteExt` | `LingXiaoHermite` | `HermiteSimulation` lifecycle & checkpoint hooks |
+| `LingXiaoCouplingPICExt` | `LingXiaoPIC` | PIC region marking and checkpoint hooks |
+| `LingXiaoCouplingBoltzXExt` | `LingXiaoBoltzX` | `BoltzXSimulation` checkpoint hooks |
+| `LingXiaoCouplingHermiteExt` | `LingXiaoHermite` | `HermiteSimulation` checkpoint hooks |
 | `LingXiaoCouplingFluidPICExt` | `LingXiaoFluid`, `LingXiaoPIC` | `Fluid ↔ Hybrid-PIC` and `Fluid ↔ Full-PIC` coupling |
 | `LingXiaoCouplingFluidBoltzXExt` | `LingXiaoFluid`, `LingXiaoBoltzX` | `Fluid ↔ BoltzX` coupling |
 | `LingXiaoCouplingFluidHermiteExt` | `LingXiaoFluid`, `LingXiaoHermite` | `Fluid ↔ Hermite` (incl. `Five/Six/TenMomentEq`) coupling |
-| `LingXiaoCouplingBoltzXPICExt` | `LingXiaoBoltzX`, `LingXiaoPIC` | `BoltzX ↔ Full-PIC` coupling |
-| `LingXiaoCouplingBoltzXHermiteExt` | `LingXiaoBoltzX`, `LingXiaoHermite` | Macroscopic-moment `BoltzX ↔ Hermite` coupling |
 | `LingXiaoCouplingExosphereExt` | `Exosphere`, `LingXiaoFluid`, `LingXiaoPIC` | Non-double-counted Exosphere charge-neutral coupling |
 | `LingXiaoCouplingIonosphereExt` | `IonosphereElectrodynamics`, `LingXiaoFluid`, `LingXiaoPIC` | Shared `IonosphereSolver` FAC/potential coupling |
 | `LingXiaoCouplingFluidPICKAExt` | `LingXiaoFluid`, `LingXiaoPIC`, `KernelAbstractions`, `Adapt` | GPU kernels for `Fluid ↔ PIC` and fluid detectors |

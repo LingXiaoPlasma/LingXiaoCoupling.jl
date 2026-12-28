@@ -1,33 +1,13 @@
 module LingXiaoCouplingPICExt
 
 using AMReX: AMReX, n_levels
-using LingXiaoBase: AbstractGeoShape, Bit, LingXiaoBase, reallocate_fields!, rebuild_status_masks!, signed_distance
-using LingXiaoCoupling: CouplingConfig, CouplingRegion,
-    FullPICFullPICAdapterState, FullPICTimeSnapshot, HybridFullPicAdapterState,
-    HybridHybridAdapterState, HybridTimeSnapshot, UnitBridge,
-    _ensure_sdf_weights!, _gpu_clear_node_region_bits!, _is_gpu_grid,
-    _matches_grid_layout, _depwarn_kinetic_pair, _require_host_grid,
-    active_coupling_levels, build_unit_bridge, coupling_region_mask,
-    mark_coupling_region!, validate_coupling_config, verify_shared_grid
-import LingXiaoCoupling: CoupledSimulation, _load_primary_checkpoint!, _load_secondary_checkpoint!,
-    _mark_pic_node_region!, _new_primary_snapshot, _pic_cell_moments_single,
-    _reset_adapter_buffers_after_load!, _save_primary_checkpoint!,
-    _save_secondary_checkpoint!, advance_kinetic_substep!, advance_primary!,
-    compute_kinetic_dt, post_advance_primary!, primary_regrid!, regrid_secondary!,
-    set_snapshot_t1!, snapshot_primary_state!, sync_fluid_to_kinetic_fields!,
-    sync_fluid_to_kinetic_state!, sync_kinetic_to_fluid!
+using LingXiaoBase: Bit, signed_distance
+using LingXiaoCoupling: CouplingRegion, _gpu_clear_node_region_bits!, _is_gpu_grid
+import LingXiaoCoupling: _load_secondary_checkpoint!, _mark_pic_node_region!,
+    _pic_cell_moments_single, _save_secondary_checkpoint!
 using LingXiaoPIC: LingXiaoPIC, ExplicitPICSimulation, HybridSimulation,
-    ImplicitPICSimulation, PICGrid, allocate_cell_mf, allocate_node_mf,
-    apply_node_B_bc!, apply_node_E_bc!, apply_pe_zero_gradient_bc!,
-    average_center_to_node!, calc_hybrid_dt_and_subcycle, calc_implicit_dt,
-    explicit_cfl_dt, iMx_, iMy_, iMz_, iPxx_, iPxy_, iPxz_, iPyy_, iPyz_, iPzz_,
-    iRho_, inv_cell_size, mark_node_region_bits!, populate_cells_from_arrays!,
-    prob_lo, prune_and_refresh_buffer_particles!, step_explicit_pic!, step_hybrid!,
-    step_implicit_pic!, sum_all_species_moments!, sum_explicit_species_moments!,
-    sum_implicit_species_moments!
-using TimerOutputs: TimerOutput, @timeit
-
-const FullPICSimulation = Union{ImplicitPICSimulation, ExplicitPICSimulation}
+    ImplicitPICSimulation, PICGrid, iMx_, iMy_, iMz_, iPxx_, iPxy_, iPxz_, iPyy_, iPyz_,
+    iPzz_, iRho_, mark_node_region_bits!
 
 # ------------------------------------------------------------------------------
 # Shared PIC Node Region Marking & Cell-Moment Averaging
@@ -108,7 +88,7 @@ end
 end
 
 # ------------------------------------------------------------------------------
-# PIC Secondary & Primary Checkpoint Lifecycle Hooks
+# PIC Checkpoint Hooks
 # ------------------------------------------------------------------------------
 
 function _save_secondary_checkpoint!(
@@ -127,10 +107,5 @@ function _load_secondary_checkpoint!(
     LingXiaoPIC.rebuild_status_masks!(secondary.grid)
     return LingXiaoPIC.load_checkpoint!(secondary, dir; restore_hierarchy = false)
 end
-
-_new_primary_snapshot(::HybridSimulation) = HybridTimeSnapshot{AMReX.JlMultiFabAllocated}()
-
-include("pic_pic.jl")
-include("pic_pic_expanded.jl")
 
 end # module LingXiaoCouplingPICExt

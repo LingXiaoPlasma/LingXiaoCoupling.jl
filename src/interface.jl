@@ -326,11 +326,6 @@ function Base.propertynames(::CoupledSimulation)
     )
 end
 
-_depwarn_kinetic_pair(pair::String) = Base.depwarn(
-    "$pair coupling is deprecated and will be removed in LingXiaoCoupling 0.2; couple each kinetic solver to a `FluidSolver`, e.g. with `MultiRegionCoupledSimulation`.",
-    :CoupledSimulation,
-)
-
 """
     couple!(sim::CoupledSimulation, direction = :both; overwrite_all = false, alpha = sim.feedback_alpha)
 

@@ -75,30 +75,27 @@ end
 end
 
 """
-    build_unit_bridge(u_primary, u_secondary; primary_kind=:fluid, secondary_kind=:pic,
+    build_unit_bridge(u_primary, u_secondary; secondary_kind=:pic,
                       primary_phys=nothing, secondary_phys=nothing,
                       wpe_wce=1.0, mass_ratio=1836.15267343, rho_includes_electrons=false) -> UnitBridge
 
-Construct an exact [`UnitBridge`](@ref) between `u_primary` and `u_secondary`:
+Construct an exact [`UnitBridge`](@ref) from the fluid units `u_primary` to `u_secondary`:
 - Any two physical unit systems (`MhdUnits`, `PhysicalUnits`, `HybridUnits`, `HermiteUnits`):
   exact ratio `unit_scale(u_p, kind) / unit_scale(u_s, kind)` with uniform `L0` compatibility check.
 - `(NormalizedUnits, NormalizedUnits)`:
-  - `primary_kind === :fluid`, `secondary_kind === :fluid`: exact conversion accounting for
+  - `secondary_kind === :fluid`: exact conversion accounting for
     `c_light` whenever either solver is `Five/Six/TenMomentPhysics`.
   - `secondary_kind === :pic` with single-fluid MHD: `s_B = s_E = √(4π)`, `s_J = 1/√(4π)`.
   - `secondary_kind === :pic` with `Five/Six/TenMomentPhysics` (`c_light = c_F`):
     `s_t = c_F, s_v = 1/c_F, s_P = 1/c_F^2, s_B = √(4π)/c_F, s_E = √(4π)/c_F^2`.
-  - `secondary_kind === :boltzx` (from `:fluid`): identity bridge (`1.0`).
+  - `secondary_kind === :boltzx`: identity bridge (`1.0`).
   - `secondary_kind === :hermite`: electron-inertial Alfvénic bridge parameterized by
     `wpe_wce` and `mass_ratio` (also composed with `c_light` when `primary_phys` is a
     `Five/Six/TenMomentPhysics` solver).
-  - Kinetic-to-kinetic pairs (`:pic ↔ :pic`, `:boltzx ↔ :pic`, `:boltzx ↔ :hermite`) are exact
-    and symmetric (`inv`).
 """
 function build_unit_bridge(
         ::NormalizedUnits,
         ::NormalizedUnits;
-        primary_kind::Symbol = :fluid,
         secondary_kind::Symbol = :pic,
         primary_phys = nothing,
         secondary_phys = nothing,
@@ -109,7 +106,7 @@ function build_unit_bridge(
     sqrt4pi = sqrt(4.0 * π)
 
     # Fluid <-> Fluid
-    if primary_kind === :fluid && secondary_kind === :fluid
+    if secondary_kind === :fluid
         p_mm = is_moment_maxwell_physics(primary_phys)
         s_mm = is_moment_maxwell_physics(secondary_phys)
         if !p_mm && !s_mm
@@ -129,36 +126,6 @@ function build_unit_bridge(
         end
     end
 
-    # Kinetic <-> Kinetic
-    if primary_kind === :pic && secondary_kind === :pic
-        return identity_unit_bridge()
-    elseif primary_kind === :boltzx && secondary_kind === :pic
-        return UnitBridge(;
-            s_t = 1.0, s_rho = 1.0, s_v = 1.0, s_P = 1.0,
-            s_B = sqrt4pi, s_E = sqrt4pi, s_J = inv(sqrt4pi),
-        )
-    elseif primary_kind === :pic && secondary_kind === :boltzx
-        return inv(build_unit_bridge(
-            NormalizedUnits(), NormalizedUnits();
-            primary_kind = :boltzx, secondary_kind = :pic,
-        ))
-    elseif primary_kind === :boltzx && secondary_kind === :hermite
-        return build_unit_bridge(
-            NormalizedUnits(), NormalizedUnits();
-            primary_kind = :fluid, secondary_kind = :hermite,
-            wpe_wce = wpe_wce, mass_ratio = mass_ratio,
-            rho_includes_electrons = rho_includes_electrons,
-        )
-    elseif primary_kind === :hermite && secondary_kind === :boltzx
-        return inv(build_unit_bridge(
-            NormalizedUnits(), NormalizedUnits();
-            primary_kind = :boltzx, secondary_kind = :hermite,
-            wpe_wce = wpe_wce, mass_ratio = mass_ratio,
-            rho_includes_electrons = rho_includes_electrons,
-        ))
-    end
-
-    # Fluid / default -> secondary
     if secondary_kind === :pic
         if is_moment_maxwell_physics(primary_phys)
             c_F = Float64(primary_phys.c_light)
@@ -222,7 +189,6 @@ end
 function build_unit_bridge(
         u_p::AbstractPlasmaUnits,
         u_s::AbstractPlasmaUnits;
-        primary_kind::Symbol = :fluid,
         secondary_kind::Symbol = :pic,
         primary_phys = nothing,
         secondary_phys = nothing,
@@ -230,7 +196,7 @@ function build_unit_bridge(
         mass_ratio::Real = 1836.15267343,
         rho_includes_electrons::Bool = false,
     )
-    _ = primary_kind, secondary_kind, primary_phys, secondary_phys, wpe_wce, mass_ratio, rho_includes_electrons
+    _ = secondary_kind, primary_phys, secondary_phys, wpe_wce, mass_ratio, rho_includes_electrons
     if u_p isa NormalizedUnits || u_s isa NormalizedUnits
         throw(
             ArgumentError(

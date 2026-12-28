@@ -1,7 +1,7 @@
 name = "LingXiaoCoupling"
 uuid = "7f1a4b5c-2d3e-4f8a-9b4c-5d6e7f8a9b0c"
 authors = ["Hongyang Zhou <hyzhou@umich.edu> and contributors"]
-version = "0.1.0"
+version = "0.2.0"
 
 [deps]
 AMReX = "a8c90f12-3b4e-4d5a-9c1e-7f8a2b3c4d5e"
@@ -29,8 +29,6 @@ LingXiaoCouplingHermiteExt = "LingXiaoHermite"
 LingXiaoCouplingFluidPICExt = ["LingXiaoFluid", "LingXiaoPIC"]
 LingXiaoCouplingFluidBoltzXExt = ["LingXiaoFluid", "LingXiaoBoltzX"]
 LingXiaoCouplingFluidHermiteExt = ["LingXiaoFluid", "LingXiaoHermite"]
-LingXiaoCouplingBoltzXPICExt = ["LingXiaoBoltzX", "LingXiaoPIC"]
-LingXiaoCouplingBoltzXHermiteExt = ["LingXiaoBoltzX", "LingXiaoHermite"]
 LingXiaoCouplingExosphereExt = ["Exosphere", "LingXiaoFluid", "LingXiaoPIC"]
 LingXiaoCouplingIonosphereExt = ["IonosphereElectrodynamics", "LingXiaoFluid", "LingXiaoPIC"]
 LingXiaoCouplingFluidPICKAExt = ["LingXiaoFluid", "LingXiaoPIC", "KernelAbstractions", "Adapt"]

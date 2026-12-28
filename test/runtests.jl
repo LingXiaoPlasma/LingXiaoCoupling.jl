@@ -16,9 +16,9 @@ using LingXiaoFluid: LingXiaoFluid, AmrConfig, BCConfig, BC_FLOAT, BC_INFLOW, BC
     iP, iPe, iPpar, iRho, init_state!, n_levels, nvar, register_refine_shape!
 using LingXiaoHermite: LingXiaoHermite, HermiteSimulation, HermiteSpecies, extract_hermite_moments!,
     init_maxwellian!
-using LingXiaoPIC: BODY_IONOSPHERE, ExplicitPICSimulation, ExplicitSolverConfig, FieldBCConfig,
+using LingXiaoPIC: BODY_IONOSPHERE, ExplicitPICSimulation, ExplicitSolverConfig,
     HybridSimulation, HybridSolverConfig, ImplicitPICSimulation, ImplicitSolverConfig, LingXiaoPIC,
-    PICGrid, ParticleBCConfig, ReactionSet, SourceParticles, SpeciesConfig, apply_node_E_bc!,
+    PICGrid, ReactionSet, SourceParticles, SpeciesConfig, apply_node_E_bc!,
     init_particles_maxwellian!, GridConfig as PICGridConfig
 using LingXiaoTest: run_hygiene_checks, verify_api_coverage
 using Random: Random
@@ -1441,7 +1441,6 @@ end
             include("test_stage2_core.jl")
             include("test_stage3a_moment_hermite.jl")
             include("test_stage3b_fluid_fluid.jl")
-            include("test_stage3c_kinetic_kinetic.jl")
             include("test_stage3d_multi_region.jl")
             include("test_inpackage_expanded.jl")
         end

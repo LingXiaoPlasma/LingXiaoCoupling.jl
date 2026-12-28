@@ -55,7 +55,6 @@
     @test !("LingXiaoPIC" in loaded)
     @test Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingBoltzXExt) !== nothing
     @test Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingHermiteExt) !== nothing
-    @test Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingBoltzXHermiteExt) !== nothing
     @test Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingFluidBoltzXExt) === nothing
     @test Base.get_extension(LingXiaoCoupling, :LingXiaoCouplingFluidHermiteExt) === nothing
     println("BOLTZX_HERMITE_ONLY_OK")

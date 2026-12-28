@@ -6,9 +6,7 @@ using LingXiaoCoupling
 using LingXiaoFluid: AmrConfig, BCConfig, BC_PERIODIC, FLUX_RUSANOV, FiveMomentEq, FiveMomentPhysics,
     FluidGrid, FluidSolver, GridConfig, LIMITER_MINMOD, MhdEq, MhdPhysics, SolverConfig,
     TenMomentEq, TenMomentPhysics, init_state!, n_levels
-using LingXiaoPIC: ExplicitPICSimulation, ExplicitSolverConfig, FieldBCConfig,
-    GridConfig as PICGridConfig, ImplicitPICSimulation, ImplicitSolverConfig,
-    ParticleBCConfig, PICGrid, SpeciesConfig, init_particles_maxwellian!
+using LingXiaoPIC: ImplicitSolverConfig, SpeciesConfig
 using StaticArrays: SVector
 using Test: @test, @testset
 
@@ -427,7 +425,7 @@ try
             @test ok_mr_mpi
         end
 
-        @testset "MPI Expanded In-Package Fluid-Fluid & PIC-PIC" begin
+        @testset "MPI Expanded In-Package Fluid-Fluid" begin
             gcfg_ip = GridConfig(
                 n_cells = (16, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0),
                 is_periodic = (true, true, true), max_level = 0, max_grid_size = 8,
@@ -465,31 +463,6 @@ try
                 end
             end
             @test ok_5_10
-
-            pgcfg_ip = PICGridConfig(
-                n_cells = (16, 8, 1), prob_lo = (0.0, 0.0, 0.0), prob_hi = (2.0, 1.0, 1.0),
-                is_periodic = (true, true, true), max_level = 0, max_grid_size = 8,
-                n_ghost = 2,
-            )
-            sp_ip = [
-                SpeciesConfig(name = "ion", charge = 1.0, mass = 25.0, ppc = (2, 2, 1), density = 1.0, u_bulk = (0.0, 0.0, 0.0), u_th = (0.02, 0.02, 0.02)),
-                SpeciesConfig(name = "elec", charge = -1.0, mass = 1.0, ppc = (2, 2, 1), density = 1.0, u_bulk = (0.0, 0.0, 0.0), u_th = (0.1, 0.1, 0.1)),
-            ]
-            pg1 = PICGrid(pgcfg_ip)
-            pg2 = PICGrid(pg1.amr, pgcfg_ip)
-            imp_m = ImplicitPICSimulation(pg1, sp_ip; solver_cfg = ImplicitSolverConfig(theta = 0.55, cfl = 0.4, max_iter = 20, tol = 1.0e-6), field_bc = FieldBCConfig(), part_bc = ParticleBCConfig())
-            exp_m = ExplicitPICSimulation(pg2, sp_ip; solver_cfg = ExplicitSolverConfig(n_subcycle = 1, cfl = 0.4, shape_order = 1), field_bc = FieldBCConfig(), part_bc = ParticleBCConfig())
-            for sp in imp_m.species
-                init_particles_maxwellian!(sp, pg1)
-            end
-            cs_ie_m = CoupledSimulation(
-                imp_m, exp_m;
-                pic_shapes = (BoxShape((0.5, 0.25, -1.0), (1.5, 0.75, 2.0)),),
-                buffer_width = 0.125,
-                config = CouplingConfig(feedback_alpha = 0.5),
-            )
-            @test step!(cs_ie_m, 0.005) == 0.005
-            @test cs_ie_m.step == 1
         end
     end
 finally

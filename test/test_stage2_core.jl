@@ -25,18 +25,10 @@
     @test b_hp.s_B * b_ph.s_B ≈ 1.0 rtol = 1.0e-12
     @test b_hp.s_E * b_ph.s_E ≈ 1.0 rtol = 1.0e-12
 
-    # Symmetric NormalizedUnits bridges
-    b_bp = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :boltzx, secondary_kind = :pic)
-    b_pb = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :pic, secondary_kind = :boltzx)
-    @test b_bp.s_B ≈ sqrt(4.0 * π)
-    @test b_bp.s_B * b_pb.s_B ≈ 1.0 rtol = 1.0e-12
-
-    b_pp = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :pic, secondary_kind = :pic)
-    @test b_pp.s_B == 1.0 && b_pp.s_t == 1.0 && b_pp.s_rho == 1.0
-
+    # NormalizedUnits bridges
     b_5h = build_unit_bridge(
         NormalizedUnits(), NormalizedUnits();
-        primary_kind = :fluid, secondary_kind = :hermite,
+        secondary_kind = :hermite,
         primary_phys = FiveMomentPhysics(FiveMomentEq{2}; c_light = 5.0),
     )
     @test b_5h.s_t ≈ 5.0
@@ -48,7 +40,7 @@
     p5b = FiveMomentPhysics(FiveMomentEq{2}; c_light = 5.0)
     b_ff = build_unit_bridge(
         NormalizedUnits(), NormalizedUnits();
-        primary_kind = :fluid, secondary_kind = :fluid,
+        secondary_kind = :fluid,
         primary_phys = p5a, secondary_phys = p5b,
     )
     @test b_ff.s_t ≈ 2.0

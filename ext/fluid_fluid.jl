@@ -199,7 +199,6 @@ function CoupledSimulation(
     bridge = unit_bridge === nothing ?
         build_unit_bridge(
             primary.units, secondary.units;
-            primary_kind = :fluid,
             secondary_kind = :fluid,
             primary_phys = primary.phys,
             secondary_phys = secondary.phys,

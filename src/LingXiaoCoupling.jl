@@ -43,8 +43,6 @@ export fv_to_dg_gll!, dg_gll_to_fv
 export CoupledMhdPicSimulation, MhdFullPicAdapterState, CoupledMhdImplicitPicSimulation,
     CoupledMhdExplicitPicSimulation, CoupledMhdBoltzXSimulation, CoupledMhdHermiteSimulation,
     FluidFluidAdapterState, CoupledFluidSimulation,
-    HybridTimeSnapshot, HybridFullPicAdapterState,
-    FullPICTimeSnapshot, FullPICFullPICAdapterState, HybridHybridAdapterState,
     CouplingEdge, MultiRegionCoupledSimulation
 export mark_pic_region!, extract_pic_coupling_state!, inject_pic_feedback!
 export sync_fluid_to_pic!, sync_pic_to_fluid!
@@ -62,8 +60,7 @@ export step!, save_checkpoint!, load_checkpoint!, coupled_checkpoint_callback,
         _ = CouplingConfig()
         _ = CouplingRegion()
         _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); secondary_kind = :pic)
-        _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :fluid, secondary_kind = :fluid)
-        _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); primary_kind = :pic, secondary_kind = :pic)
+        _ = build_unit_bridge(NormalizedUnits(), NormalizedUnits(); secondary_kind = :fluid)
     end
 end
 

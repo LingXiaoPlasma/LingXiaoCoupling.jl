@@ -99,7 +99,7 @@ end
 
 # Edges interpolate from their own `snapshot` field, but only the multi-region driver
 # advances (and snapshots) the primary, so both must be the same object. Pairs with a
-# private snapshot type (BoltzX-Hermite) do not interpolate and keep their own. A nested
+# private snapshot type do not interpolate and keep their own. A nested
 # child has a different primary and snapshots it in its own `step!`.
 function _share_snapshot!(sim::AbstractSharedGridCoupling, snap::SnapT) where {SnapT}
     sim.snapshot isa SnapT && (sim.snapshot = snap)
