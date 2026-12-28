@@ -96,14 +96,14 @@ end
 
 function _get_fluid_tabulated_b0_mf(fluid::FluidSolver, lev::Int)
     lvl_vec = get!(_B0_MF_CACHE, fluid) do
-        Dict{Int, Tuple{AMReX.JlBoxArrayAllocated, AMReX.JlMultiFabAllocated}}()
+        Dict{Int, AMReX.JlMultiFabAllocated}()
     end
     fgrid = fluid.grid
-    ba = AMReX.box_array(fgrid, lev)
-    entry = get(lvl_vec, lev, nothing)
-    if entry !== nothing && entry[1] == ba
-        return entry[2]
+    cached = get(lvl_vec, lev, nothing)
+    if cached !== nothing && LC._matches_grid_layout(cached, fgrid, lev)
+        return cached
     end
+    ba = AMReX.box_array(fgrid, lev)
     dm = AMReX.dist_map(fgrid, lev)
     ng = Int32(fgrid.config.n_ghost)
     dev_mf = AMReX.MultiFab(ba, dm, 3, ng)
@@ -122,7 +122,7 @@ function _get_fluid_tabulated_b0_mf(fluid::FluidSolver, lev::Int)
         end
     end
     AMReX.copy_mf_to_device!(dev_mf, pinned; nghost = ng, sync = true)
-    lvl_vec[lev] = (ba, dev_mf)
+    lvl_vec[lev] = dev_mf
     return dev_mf
 end
 
