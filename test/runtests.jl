@@ -302,7 +302,7 @@ end
                 @test inv(b_norm).s_B ≈ 1.0 / sqrt(4.0 * π)
 
                 mu = MhdUnits(; L0 = 1.0e6, rho0 = 1.67262192369e-21, U0 = 1.0e5)
-                pu = LingXiaoCoupling._default_pic_physical_units(mu)
+                pu = PhysicalUnits(mu)
                 b_phys = build_unit_bridge(mu, pu; secondary_kind = :pic)
                 @test b_phys.s_B ≈ mu.B0 / pu.B0
                 @test b_phys.s_J ≈ mu.J0 / pu.J0

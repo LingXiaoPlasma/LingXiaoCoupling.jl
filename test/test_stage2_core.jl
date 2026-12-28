@@ -19,7 +19,7 @@
     @test b_mm_inv.s_rho ≈ b_mm.inv_rho rtol = 1.0e-12
     @test b_mm_inv.s_v ≈ b_mm.inv_v rtol = 1.0e-12
 
-    pu = LingXiaoCoupling._default_pic_physical_units(mu_match)
+    pu = PhysicalUnits(mu_match)
     b_hp = build_unit_bridge(hu, pu)
     b_ph = build_unit_bridge(pu, hu)
     @test b_hp.s_B * b_ph.s_B ≈ 1.0 rtol = 1.0e-12

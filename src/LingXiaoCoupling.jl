@@ -9,7 +9,7 @@ module LingXiaoCoupling
 
 using LingXiaoBase: AbstractCoupledSimulation, AbstractGeoShape,
     AbstractPlasmaGrid, AbstractPlasmaUnits, AbstractRegionDetector, Bit, BoxShape,
-    DynamicRegionShape, LingXiaoBase, MhdUnits, NormalizedUnits, PhysicalUnits,
+    DynamicRegionShape, LingXiaoBase, NormalizedUnits,
     grid, set_boxes!, signed_distance, simulation_step, simulation_time
 import LingXiaoBase: couple!, extract_pic_coupling_state!, inject_pic_feedback!,
     mark_pic_region!, primary_solver, regrid_coupled!, secondary_solver, step!

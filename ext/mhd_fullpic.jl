@@ -225,7 +225,7 @@ function _build_and_wrap_fullpic(
         init_particles::Bool = true,
     ) where {Eq <: FullPICPrimaryEq, PType <: FullPICSimulation}
     punits = pic_units === nothing ?
-        (fluid.units isa MhdUnits ? _default_pic_physical_units(fluid.units) : fluid.units) :
+        (fluid.units isa MhdUnits ? PhysicalUnits(fluid.units) : fluid.units) :
         pic_units
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, punits; primary_phys = fluid.phys, secondary_kind = :pic) :

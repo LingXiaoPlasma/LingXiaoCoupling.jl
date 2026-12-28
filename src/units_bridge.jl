@@ -74,27 +74,6 @@ end
     )
 end
 
-function _default_pic_physical_units(u::MhdUnits)::PhysicalUnits
-    # Construct PhysicalUnits sharing L0 = u.L0 and c = C_SI (matching LingXiaoBase.PhysicalUnits)
-    L0 = u.L0
-    U0 = 299792458.0
-    T0 = L0 / U0
-    mp_e_ratio = 1.67262192369e-27 / 1.602176634e-19
-    M0 = 1.0e7 * L0 * mp_e_ratio * mp_e_ratio
-    rho0 = M0 / (L0 * L0 * L0)
-    n0 = rho0 / 1.67262192369e-27
-    B0 = sqrt(1.0e-7 * rho0) * U0
-    E0 = U0 * B0
-    P0 = rho0 * U0 * U0
-    Lcgs = 100.0 * L0
-    Ucgs = 100.0 * U0
-    Mcgs = 1000.0 * M0
-    Qcgs = sqrt(Mcgs * Lcgs) * Ucgs
-    Jcgs = Qcgs * Ucgs / (Lcgs * Lcgs * Lcgs)
-    J0 = Jcgs / (1.0e-5 * Ucgs)
-    return PhysicalUnits(L0, U0, T0, M0, rho0, n0, B0, E0, P0, J0, 1.0)
-end
-
 """
     build_unit_bridge(u_primary, u_secondary; primary_kind=:fluid, secondary_kind=:pic,
                       primary_phys=nothing, secondary_phys=nothing,

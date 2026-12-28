@@ -160,7 +160,7 @@ function CoupledMhdPicSimulation(
         species_to_fluid::Vector{Int} = Int[],
     ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}}
     punits = pic_units === nothing ?
-        (fluid.units isa MhdUnits ? _default_pic_physical_units(fluid.units) : fluid.units) :
+        (fluid.units isa MhdUnits ? PhysicalUnits(fluid.units) : fluid.units) :
         pic_units
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, punits; primary_phys = fluid.phys, secondary_kind = :pic) :
