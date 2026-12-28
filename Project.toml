@@ -70,3 +70,8 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Exosphere", "IonosphereElectrodynamics", "Krylov", "LingXiaoBoltzX", "LingXiaoFluid", "LingXiaoHermite", "LingXiaoPIC", "LingXiaoTest", "Random", "StaticArrays", "Test"]
+
+[sources]
+Exosphere = { url = "https://github.com/JuliaSpacePhysics/Exosphere.jl.git", rev = "main" }
+IonosphereElectrodynamics = { url = "https://github.com/JuliaSpacePhysics/IonosphereElectrodynamics.jl.git", rev = "main" }
+LingXiaoBase = { url = "https://github.com/LingXiaoPlasma/LingXiaoBase.jl.git", rev = "refactor/simplify-architecture" }

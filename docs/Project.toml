@@ -16,6 +16,9 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [sources]
+Exosphere = { url = "https://github.com/JuliaSpacePhysics/Exosphere.jl.git", rev = "main" }
+IonosphereElectrodynamics = { url = "https://github.com/JuliaSpacePhysics/IonosphereElectrodynamics.jl.git", rev = "main" }
+LingXiaoBase = { url = "https://github.com/LingXiaoPlasma/LingXiaoBase.jl.git", rev = "refactor/simplify-architecture" }
 LingXiaoCoupling = {path = ".."}
 
 [compat]
