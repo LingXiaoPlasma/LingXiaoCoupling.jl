@@ -307,7 +307,7 @@ mutable struct CoupledMhdPicSimulation{
     const config::CouplingConfig
     const unit_bridge::UnitBridge
     sdf_weights::W
-    const snapshot::SnapT
+    snapshot::SnapT
     const adapter_state::AS
     time::Float64
     step::Int

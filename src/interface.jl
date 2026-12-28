@@ -153,7 +153,7 @@ mutable struct CoupledSimulation{
     const config::CouplingConfig
     const unit_bridge::UnitBridge
     sdf_weights::W
-    const snapshot::SnapT
+    snapshot::SnapT
     adapter_state::A
     time::Float64
     step::Int

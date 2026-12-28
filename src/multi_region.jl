@@ -66,6 +66,8 @@ Features:
   bits (e.g. `Bit.iBody_`, `Bit.iExosphere_`, `Bit.iRefined_`).
 - Priority-based `owner_id` overlap arbitration (`0` = primary, `1..N` = owning edge index).
 - Recursive 3-tier stepping (e.g. `MHD -> 5-Moment -> Hermite`).
+- Time interpolation of the primary state during subcycling, for each edge where both
+  `config.time_interp_mhd` and the edge's own `time_interp_mhd` are `true`.
 - Unified 4-phase N-solver `regrid_coupled!` (snapshot all → regrid primary once → regrid
   all secondaries/children → rebuild masks, `owner_id`, `sdf_weights`, and union mask).
 - Rank-independent `save_checkpoint!` / `load_checkpoint!` across all tiers.
@@ -96,6 +98,15 @@ end
 @inline _normalize_edge(e::CouplingEdge) = e
 @inline _normalize_edge(sim::AbstractSharedGridCoupling) = CouplingEdge(sim)
 
+# Edges interpolate from their own `snapshot` field, but only the multi-region driver
+# advances (and snapshots) the primary, so both must be the same object. Pairs with a
+# private snapshot type (BoltzX-Hermite) do not interpolate and keep their own. A nested
+# child has a different primary and snapshots it in its own `step!`.
+function _share_snapshot!(sim::AbstractSharedGridCoupling, snap::SnapT) where {SnapT}
+    sim.snapshot isa SnapT && (sim.snapshot = snap)
+    return sim
+end
+
 function MultiRegionCoupledSimulation(
         primary::Primary,
         edges_in::Union{Tuple, AbstractVector};
@@ -112,6 +123,9 @@ function MultiRegionCoupledSimulation(
     end
     snap = _new_primary_snapshot(primary)
     invalidate_snapshot!(snap)
+    for e in edges
+        _share_snapshot!(e.sim, snap)
+    end
     oid = _empty_region_mask(pg)
     msim = MultiRegionCoupledSimulation{Primary, typeof(edges), typeof(snap), typeof(oid)}(
         primary, edges, config, snap,
