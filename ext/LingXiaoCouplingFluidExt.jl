@@ -7,7 +7,7 @@ using LingXiaoCoupling: CompositeDetector, CouplingConfig,
     CouplingRegion, CurrentDensityDetector, FluidFluidAdapterState, FunctionDetector,
     MagneticShearDetector, MhdTimeSnapshot, PressureGradientDetector, UnitBridge,
     _box_bounds, _ensure_sdf_weights!, _gpu_detect_kinetic_boxes_local!, _is_gpu_grid,
-    _make_box_shape, _matches_grid_layout,
+    _make_box_shape, _matches_grid_layout, _require_host_grid,
     active_coupling_levels, build_unit_bridge, coupling_region_mask,
     mark_coupling_region!, validate_coupling_config, verify_shared_grid
 import LingXiaoCoupling: CoupledFluidSimulation, CoupledSimulation, _detect_cell, _ensure_snapshot_mfs!,
@@ -118,6 +118,7 @@ function _mr_restore_non_owned_cells!(
         edge_idx::Int,
         levs::AbstractVector{Int},
     )
+    _require_host_grid(primary.grid, "Overlapping multi-region")
     Eq = _fluid_eq_type(primary)
     nv = LingXiaoFluid.nvar(Eq)
     e_idx32 = Int32(edge_idx)

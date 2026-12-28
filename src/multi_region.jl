@@ -115,6 +115,7 @@ function MultiRegionCoupledSimulation(
     isempty(edges_in) && throw(ArgumentError("MultiRegionCoupledSimulation requires at least one CouplingEdge."))
     edges = Tuple(_normalize_edge(e) for e in edges_in)
     pg = grid(primary)
+    _require_host_grid(pg, "Multi-region")
     for (idx, e) in enumerate(edges)
         verify_shared_grid(pg, grid(e.sim))
         primary_solver(e.sim) === primary || throw(

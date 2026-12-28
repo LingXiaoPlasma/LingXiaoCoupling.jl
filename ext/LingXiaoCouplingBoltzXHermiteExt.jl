@@ -10,7 +10,7 @@ using LingXiaoHermite: HermiteSimulation, compute_cfl_dt,
     fill_em_ghosts!, fill_maxwellian_1d_coeffs!
 import LingXiaoCoupling: CoupledSimulation, CouplingConfig, CouplingRegion, UnitBridge,
     _allocate_owned_region_mask, _ensure_sdf_weights!, _matches_grid_layout,
-    _reset_adapter_buffers_after_load!,
+    _require_host_grid, _reset_adapter_buffers_after_load!,
     active_coupling_levels, advance_kinetic_substep!,
     build_unit_bridge, compute_kinetic_dt, coupling_region_mask, dg_gll_to_fv,
     invalidate_snapshot!, mark_coupling_region!, regrid_secondary!,
@@ -165,6 +165,7 @@ function CoupledSimulation(
         init_fields::Bool = true,
     ) where {ND}
     verify_shared_grid(vlasov.grid, hermite.grid)
+    _require_host_grid(vlasov.grid, "BoltzX ↔ Hermite")
     validate_coupling_config(config)
     reg = region === nothing ?
         CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :

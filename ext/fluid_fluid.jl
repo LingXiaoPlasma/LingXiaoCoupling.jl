@@ -176,6 +176,7 @@ function CoupledSimulation(
         species_to_fluid::Vector{Int} = Int[],
     ) where {Eq1, Eq2}
     verify_shared_grid(primary.grid, secondary.grid)
+    _require_host_grid(primary.grid, "Fluid ↔ Fluid")
     primary.grid.ndim == secondary.grid.ndim || throw(
         ArgumentError(
             "Spatial dimension mismatch: primary FluidSolver has ND=$(primary.grid.ndim), secondary has ND=$(secondary.grid.ndim)."

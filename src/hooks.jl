@@ -81,6 +81,16 @@ end
 
 @inline _is_gpu_grid(::Any)::Bool = false
 @inline _is_gpu_mf(::Any)::Bool = false
+
+# For couplings that loop over cells on the host and have no KernelAbstractions path: on a
+# GPU grid those loops would dereference device pointers.
+function _require_host_grid(g, label::AbstractString)
+    _is_gpu_grid(g) && throw(
+        ArgumentError("$label coupling is not yet supported on GPU grids; run it with a CPU AMReX build.")
+    )
+    return nothing
+end
+
 @inline _parallel_ioprocessor(::Any)::Bool = true
 @inline _parallel_barrier(::Any) = nothing
 @inline _parallel_reduce_max_bool(::Any, val::Bool)::Bool = val

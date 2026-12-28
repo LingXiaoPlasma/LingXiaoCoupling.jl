@@ -262,4 +262,11 @@
     rho_pair = _run_single_edge(; multi = false, interp = true)
     @test _run_single_edge(; multi = true, interp = true) ≈ rho_pair rtol = 1.0e-13
     @test !isapprox(_run_single_edge(; multi = true, interp = false), rho_pair; rtol = 1.0e-6)
+
+    # 5. CPU-only couplings refuse a GPU grid up front instead of dereferencing device pointers
+    fg_gpu = FluidGrid((f === :is_gpu ? true : getfield(fg_p, f) for f in fieldnames(FluidGrid))...)
+    fl_gpu = FluidSolver(fg_gpu, MhdPhysics(MhdEq); solver_cfg = scfg_m, bc_cfg = bc_per)
+    not_on_gpu = r"not yet supported on GPU"
+    @test_throws not_on_gpu CoupledFluidSimulation(fl_gpu, fl_e1)
+    @test_throws not_on_gpu MultiRegionCoupledSimulation(fl_gpu, (CouplingEdge(sim_o1),))
 end
