@@ -34,7 +34,7 @@ end
 
 function _ensure_boltzx_buffers!(state::MhdBoltzXAdapterState, vgrid::DGGrid, nn::Int)
     nlev = n_levels(vgrid)
-    if length(state.seed_n) != nlev || AMReX.box_array(state.seed_n[1]) != AMReX.box_array(vgrid, 0)
+    if !_matches_grid_layout(state.seed_n, vgrid)
         alloc_v() = [AMReX.allocate_cell_mf(vgrid.amr, l, nn, 0; init_val = 0.0) for l in 0:(nlev - 1)]
         state.seed_n = alloc_v()
         state.seed_ux = alloc_v()
@@ -53,6 +53,13 @@ function _ensure_boltzx_buffers!(state::MhdBoltzXAdapterState, vgrid::DGGrid, nn
         state.mom_pyz = alloc_v()
     end
     return state
+end
+
+function _reset_adapter_buffers_after_load!(
+        sim::CoupledSimulation{<:FluidSolver, <:BoltzXSimulation},
+    )
+    empty!(sim.adapter_state.seed_n) # sentinel: reallocates every `seed_*` / `mom_*` buffer
+    return nothing
 end
 
 @inline function _bv_val(a0, a1, i::Int, j::Int, k::Int, c::Int, t::Float64, has_snap::Bool)::Float64
@@ -1356,6 +1363,7 @@ function regrid_secondary!(
     end
 
     reallocate_fields!(vlasov)
+    _reset_adapter_buffers_after_load!(sim)
     mark_coupling_region!(
         coupling_region_mask(sim), fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, sim.config),

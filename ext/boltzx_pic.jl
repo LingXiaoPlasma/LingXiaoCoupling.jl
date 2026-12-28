@@ -40,7 +40,7 @@ end
 
 function _ensure_bfp_buffers!(state::BoltzXFullPicAdapterState, vlasov::BoltzXSimulation, pgrid::PICGrid)
     nlev = n_levels(pgrid)
-    if length(state.seed_rho) != nlev || AMReX.box_array(state.seed_rho[1]) != AMReX.box_array(pgrid, 0)
+    if !_matches_grid_layout(state.seed_rho, pgrid)
         state.seed_rho = [allocate_cell_mf(pgrid, l, 1, 0) for l in 0:(nlev - 1)]
         state.seed_u = [allocate_cell_mf(pgrid, l, 3, 0) for l in 0:(nlev - 1)]
         state.seed_uth = [allocate_cell_mf(pgrid, l, 3, 0) for l in 0:(nlev - 1)]

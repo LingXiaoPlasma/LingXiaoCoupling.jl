@@ -3,7 +3,7 @@ module LingXiaoCouplingBoltzXExt
 using AMReX: AMReX, n_levels
 using LingXiaoBase: reallocate_fields!, step!
 using LingXiaoBoltzX: LingXiaoBoltzX, Simulation as BoltzXSimulation
-using LingXiaoCoupling: BoltzXTimeSnapshot
+using LingXiaoCoupling: BoltzXTimeSnapshot, _matches_grid_layout
 import LingXiaoCoupling: _load_primary_checkpoint!, _load_secondary_checkpoint!,
     _new_primary_snapshot, _save_primary_checkpoint!, _save_secondary_checkpoint!,
     advance_primary!, post_advance_primary!, primary_regrid!, set_snapshot_t1!,
@@ -18,7 +18,7 @@ function snapshot_primary_state!(snap::BoltzXTimeSnapshot, primary::BoltzXSimula
     g = primary.grid
     nlev = n_levels(g)
     nn = primary.fields.n_nodes
-    if length(snap.Bx_t0) != nlev || AMReX.box_array(snap.Bx_t0[1]) != AMReX.box_array(g, 0)
+    if !_matches_grid_layout(snap.Bx_t0, g)
         alloc(l) = AMReX.allocate_cell_mf(g.amr, l, nn, 1; init_val = 0.0)
         snap.Bx_t0 = [alloc(l) for l in 0:(nlev - 1)]
         snap.By_t0 = [alloc(l) for l in 0:(nlev - 1)]

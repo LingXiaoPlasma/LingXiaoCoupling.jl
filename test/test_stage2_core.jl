@@ -92,4 +92,24 @@
         buffer_width = 0.0,
     )
     @test coupling_region_mask(cs_h) === fl_h.grid.cell_status
+
+    # 4. Cached buffers are reused on an unchanged layout and rejected on a changed one
+    matches = LingXiaoCoupling._matches_grid_layout
+    sim_l = _make_coupled_sim(; max_level = 1)
+    g_l = sim_l.pic.grid
+    @test matches([AMReX.allocate_cell_mf(g_l, lev, 1, 0) for lev in 0:1], g_l)
+    @test matches([AMReX.allocate_node_mf(g_l, lev, 1, 0) for lev in 0:1], g_l; nodal = true)
+    ba_fine = AMReX.box_array(g_l, 1)
+    AMReX.max_size!(ba_fine, 4, 4, 4)
+    mf_fine = AMReX.MultiFab(ba_fine, AMReX.DistributionMapping(ba_fine), 1, 0)
+    @test !matches([AMReX.allocate_cell_mf(g_l, 0, 1, 0), mf_fine], g_l)
+    @test !matches([AMReX.allocate_cell_mf(g_l, 0, 1, 0)], g_l)
+
+    sync_fluid_to_kinetic_state!(sim_l; mode = :buffer)
+    seed = sim_l.adapter_state.seed_rho
+    @test matches(seed, g_l)
+    sync_fluid_to_kinetic_state!(sim_l; mode = :buffer)
+    @test sim_l.adapter_state.seed_rho === seed
+    regrid_coupled!(sim_l)
+    @test isempty(seed)
 end

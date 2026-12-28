@@ -6,6 +6,7 @@ using LingXiaoCoupling: CouplingConfig, CouplingRegion,
     FullPICFullPICAdapterState, FullPICTimeSnapshot, HybridFullPicAdapterState,
     HybridHybridAdapterState, HybridTimeSnapshot, UnitBridge,
     _ensure_sdf_weights!, _gpu_clear_node_region_bits!, _is_gpu_grid,
+    _matches_grid_layout,
     active_coupling_levels, build_unit_bridge, coupling_region_mask,
     mark_coupling_region!, validate_coupling_config, verify_shared_grid
 import LingXiaoCoupling: CoupledSimulation, _load_primary_checkpoint!, _load_secondary_checkpoint!,

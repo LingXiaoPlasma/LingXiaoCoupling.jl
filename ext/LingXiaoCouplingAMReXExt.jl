@@ -15,7 +15,8 @@ using LingXiaoCoupling: AbstractSharedGridCoupling, CoupledMhdPicSimulation,
     regrid_secondary!, sync_fluid_to_kinetic_fields!
 import LingXiaoCoupling: _allocate_owned_region_mask, _box_bounds, _clear_new_cells_bit!,
     _empty_region_mask, _empty_sdf_weights, _ensure_sdf_weights!, _fill_sdf_weights_fab!,
-    _find_dynamic_shape, _is_gpu_grid, _is_gpu_mf, _make_box_shape, _parallel_barrier,
+    _find_dynamic_shape, _is_gpu_grid, _is_gpu_mf, _make_box_shape, _matches_grid_layout,
+    _parallel_barrier,
     _parallel_ioprocessor, _parallel_reduce_max_bool, _rebuild_multiregion_masks!,
     _snapshot_kinetic_occupancy, _tag_new_cells_bit!, _update_pic_dynamic_delta!,
     active_coupling_levels,
@@ -120,6 +121,42 @@ function _allocate_owned_region_mask(g::AbstractAMReXGrid)::Vector{AMReX.JliMult
     return mask
 end
 
+# `==` on AMReX.jl's `JlBoxArray` / `JlDistributionMapping` is object identity, and every
+# accessor call returns a fresh wrapper, so `box_array(a) == box_array(b)` is always false.
+# Layouts must be compared by content.
+function _same_boxes(a::AMReX.JlBoxArray, b::AMReX.JlBoxArray)::Bool
+    n = Int(AMReX.size(a))
+    n == Int(AMReX.size(b)) || return false
+    for i in Int32(0):Int32(n - 1)
+        AMReX.bounds(AMReX.get_box(a, i)) == AMReX.bounds(AMReX.get_box(b, i)) || return false
+    end
+    return true
+end
+
+function _same_ranks(a::AMReX.JlDistributionMapping, b::AMReX.JlDistributionMapping)::Bool
+    n = Int(AMReX.size(a))
+    n == Int(AMReX.size(b)) || return false
+    for i in Int32(0):Int32(n - 1)
+        AMReX.get_rank(a, i) == AMReX.get_rank(b, i) || return false
+    end
+    return true
+end
+
+function _matches_grid_layout(
+        mf::AMReX.JlMultiFab, g::AbstractAMReXGrid, lev::Integer; nodal::Bool = false,
+    )::Bool
+    _same_ranks(AMReX.dmap(mf), AMReX.dist_map(g, lev)) || return false
+    ba = nodal ? AMReX.node_box_array(g, lev) : AMReX.box_array(g, lev)
+    return _same_boxes(AMReX.box_array(mf), ba)
+end
+
+function _matches_grid_layout(
+        mfs::AbstractVector{<:AMReX.JlMultiFab}, g::AbstractAMReXGrid; nodal::Bool = false,
+    )::Bool
+    length(mfs) == n_levels(g) || return false
+    return all(lev -> _matches_grid_layout(mfs[lev + 1], g, lev; nodal = nodal), 0:(length(mfs) - 1))
+end
+
 function _fill_sdf_weights_fab!(
         w_arr, rx, ry, rz,
         plo::NTuple{3, Float64}, dx::NTuple{3, Float64},
@@ -179,20 +216,11 @@ function _ensure_sdf_weights!(
         region::CouplingRegion,
     )
     region.blend_width > 0.0 || return sdf_weights
-    nlev = n_levels(g)
-    if length(sdf_weights) != nlev
+    if !_matches_grid_layout(sdf_weights, g)
+        nlev = n_levels(g)
         resize!(sdf_weights, nlev)
         for lev in 0:(nlev - 1)
             sdf_weights[lev + 1] = AMReX.allocate_cell_mf(g, lev, 1, 0)
-        end
-    else
-        for lev in 0:(nlev - 1)
-            if AMReX.box_array(sdf_weights[lev + 1]) != AMReX.box_array(g, lev)
-                for l in 0:(nlev - 1)
-                    sdf_weights[l + 1] = AMReX.allocate_cell_mf(g, l, 1, 0)
-                end
-                break
-            end
         end
     end
     compute_sdf_weights!(sdf_weights, g, region)

@@ -90,9 +90,8 @@ function snapshot_primary_state!(snap::FullPICTimeSnapshot, primary::FullPICSimu
     pgrid = primary.grid
     nlev = n_levels(pgrid)
     nspec = length(primary.species)
-    need_alloc = length(snap.center_B_t0) != nlev ||
-        length(snap.node_plasma_t0) != nspec ||
-        AMReX.box_array(snap.center_B_t0[1]) != AMReX.box_array(pgrid, 0)
+    need_alloc = length(snap.node_plasma_t0) != nspec ||
+        !_matches_grid_layout(snap.center_B_t0, pgrid)
     if need_alloc
         snap.center_B_t0 = [allocate_cell_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
         snap.node_E_t0 = [allocate_node_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
@@ -136,8 +135,7 @@ function _reset_adapter_buffers_after_load!(
 end
 
 function _ensure_ff_pic_seed_buffers!(state::FullPICFullPICAdapterState, pgrid::PICGrid, nlev::Int)
-    if length(state.seed_rho) != nlev ||
-            AMReX.box_array(state.seed_rho[1]) != AMReX.box_array(pgrid, 0)
+    if !_matches_grid_layout(state.seed_rho, pgrid)
         state.seed_rho = [allocate_cell_mf(pgrid, lev, 1, 0) for lev in 0:(nlev - 1)]
         state.seed_u = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
         state.seed_uth = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
@@ -146,8 +144,7 @@ function _ensure_ff_pic_seed_buffers!(state::FullPICFullPICAdapterState, pgrid::
 end
 
 function _ensure_ff_pic_boundary_E!(state::FullPICFullPICAdapterState, pgrid::PICGrid, nlev::Int)
-    if length(state.boundary_E_theta) != nlev ||
-            AMReX.box_array(state.boundary_E_theta[1]) != AMReX.node_box_array(pgrid, 0)
+    if !_matches_grid_layout(state.boundary_E_theta, pgrid; nodal = true)
         state.boundary_E_theta = [allocate_node_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
     end
     return state
@@ -631,8 +628,7 @@ function _reset_adapter_buffers_after_load!(
 end
 
 function _ensure_hh_seed_buffers!(state::HybridHybridAdapterState, pgrid::PICGrid, nlev::Int)
-    if length(state.seed_rho) != nlev ||
-            AMReX.box_array(state.seed_rho[1]) != AMReX.box_array(pgrid, 0)
+    if !_matches_grid_layout(state.seed_rho, pgrid)
         state.seed_rho = [allocate_cell_mf(pgrid, lev, 1, 0) for lev in 0:(nlev - 1)]
         state.seed_u = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
         state.seed_uth = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]

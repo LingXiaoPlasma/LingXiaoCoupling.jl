@@ -1,4 +1,6 @@
 
+# Only the level count is checked, to keep `extract_pic_coupling_state!` allocation-free;
+# regrid, rebalance, and restart must go through `_refresh_adapter_layout!`.
 function _ensure_coupling_buffers!(state::MhdPicAdapterState, pgrid::PICGrid, nlev::Int)
     if length(state.coupling_B) != nlev
         state.coupling_B = [allocate_cell_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
@@ -8,13 +10,27 @@ function _ensure_coupling_buffers!(state::MhdPicAdapterState, pgrid::PICGrid, nl
 end
 
 function _ensure_seed_buffers!(state::MhdPicAdapterState, pgrid::PICGrid, nlev::Int)
-    if length(state.seed_rho) != nlev ||
-            AMReX.box_array(state.seed_rho[1]) != AMReX.box_array(pgrid, 0)
+    if !_matches_grid_layout(state.seed_rho, pgrid)
         state.seed_rho = [allocate_cell_mf(pgrid, lev, 1, 0) for lev in 0:(nlev - 1)]
         state.seed_u = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
         state.seed_uth = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
     end
     return state
+end
+
+function _refresh_adapter_layout!(state::MhdPicAdapterState, pgrid::PICGrid)
+    empty!(state.seed_rho)
+    empty!(state.seed_u)
+    empty!(state.seed_uth)
+    if !isempty(state.coupling_B)
+        empty!(state.coupling_B)
+        _ensure_coupling_buffers!(state, pgrid, n_levels(pgrid))
+    end
+    return nothing
+end
+
+function _reset_adapter_buffers_after_load!(sim::CoupledSimulation{<:FluidSolver, HybridSimulation})
+    return _refresh_adapter_layout!(sim.adapter_state, sim.secondary.grid)
 end
 
 # ------------------------------------------------------------------------------
@@ -1516,11 +1532,7 @@ function _regrid_hybrid_secondary!(
     rebuild_status_masks!(pic.grid)
     reallocate_fields!(pic)
 
-    if !isempty(state.coupling_B)
-        nlev = n_levels(fluid.grid)
-        state.coupling_B = [allocate_cell_mf(pic.grid, lev, 3) for lev in 0:(nlev - 1)]
-        state.coupling_moments = [allocate_cell_mf(pic.grid, lev, 5) for lev in 0:(nlev - 1)]
-    end
+    _refresh_adapter_layout!(state, pic.grid)
 
     mark_coupling_region!(
         cs_levels, pic.grid.cell_status, fluid.grid, region;
@@ -1599,12 +1611,7 @@ function regrid_coupled!(coupled::CoupledMhdPicSimulation, time::Real = coupled.
         rebuild_status_masks!(coupled.pic.grid)
         reallocate_fields!(coupled.pic)
 
-        if !isempty(coupled.adapter_state.coupling_B)
-            nlev = n_levels(coupled.fluid.grid)
-            pgrid = coupled.pic.grid
-            coupled.adapter_state.coupling_B = [allocate_cell_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
-            coupled.adapter_state.coupling_moments = [allocate_cell_mf(pgrid, lev, 5) for lev in 0:(nlev - 1)]
-        end
+        _refresh_adapter_layout!(coupled.adapter_state, coupled.pic.grid)
 
         mark_pic_region!(coupled)
 
@@ -1721,12 +1728,7 @@ function _rebuild_coupled_buffers_after_load!(sim::CoupledMhdPicSimulation)
     invalidate_snapshot!(sim.snapshot)
     empty!(sim.snapshot.state_t0)
     empty!(sim.sdf_weights)
-    if !isempty(sim.adapter_state.coupling_B)
-        nlev = n_levels(sim.fluid.grid)
-        pgrid = sim.pic.grid
-        sim.adapter_state.coupling_B = [allocate_cell_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
-        sim.adapter_state.coupling_moments = [allocate_cell_mf(pgrid, lev, 5) for lev in 0:(nlev - 1)]
-    end
+    _refresh_adapter_layout!(sim.adapter_state, sim.pic.grid)
     mark_pic_region!(sim)
     return sim
 end

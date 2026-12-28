@@ -332,6 +332,42 @@ try
             @test ok_d
         end
 
+        @testset "MPI rebalance_coupled! rejects buffers on the old rank assignment" begin
+            fg_r = FluidGrid(
+                GridConfig(
+                    n_cells = (16, 16, 1),
+                    prob_lo = (0.0, 0.0, 0.0), prob_hi = (1.0, 1.0, 1.0),
+                    is_periodic = (true, true, true),
+                    max_level = 0, max_grid_size = 4, blocking_factor = 4, n_ghost = 2,
+                )
+            )
+            fl_r = FluidSolver(fg_r, MhdPhysics(MhdEq; gamma = 5.0 / 3.0); bc_cfg = BCConfig())
+            init_state!(fl_r, (x, y, z) -> (1.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.5); is_primitive = true)
+            sp_r = [
+                SpeciesConfig(
+                    name = "proton", charge = 1.0, mass = 1.0, ppc = (2, 2, 1),
+                    density = 1.0, u_bulk = (0.0, 0.0, 0.0), u_th = (0.02, 0.02, 0.02),
+                ),
+            ]
+            # Corner region: all kinetic cost starts on one rank, so rebalancing must move boxes
+            sim_r = CoupledMhdPicSimulation(
+                fl_r, sp_r;
+                pic_shapes = (BoxShape((0.0, 0.0, -1.0), (0.3, 0.3, 2.0)),),
+                config = CouplingConfig(init_region_only = true, prune_exterior_particles = true),
+            )
+            pg_r = sim_r.pic.grid
+            matches = LingXiaoCoupling._matches_grid_layout
+            extract_pic_coupling_state!(sim_r, 0)
+            sync_fluid_to_kinetic_state!(sim_r; mode = :buffer)
+            old_seed = copy(sim_r.adapter_state.seed_rho)
+            @test matches(old_seed, pg_r)
+            moved = rebalance_coupled!(sim_r; threshold = 0.0)
+            @test moved == (Int(AMReX.parallel_nprocs()) > 1)
+            @test matches(old_seed, pg_r) == !moved
+            @test matches(sim_r.coupling_B, pg_r)
+            @test step!(sim_r, 0.001) == 0.001
+        end
+
         @testset "MPI MultiRegionCoupledSimulation step! & regrid_coupled!" begin
             ref_mr = AbstractGeoShape[BoxShape((0.25, 0.25, -1.0), (0.75, 0.75, 2.0))]
             gcfg_mr = GridConfig(

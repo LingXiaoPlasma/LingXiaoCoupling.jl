@@ -82,6 +82,7 @@ function _reset_adapter_buffers_after_load!(
         sim::CoupledSimulation{<:FluidSolver, <:HermiteSimulation},
     )
     empty!(sim.adapter_state.uncovered_cache)
+    sim.adapter_state.mom_rho = nothing # sentinel: reallocates every `mom_*` buffer
     return nothing
 end
 
@@ -90,7 +91,7 @@ function _ensure_hermite_buffers!(state::MhdHermiteAdapterState, hgrid::HermiteG
     ba = AMReX.box_array(hgrid, lev)
     dm = AMReX.dist_map(hgrid, lev)
     nn = hgrid.P^ND
-    if state.mom_rho === nothing || AMReX.box_array(state.mom_rho) != ba
+    if state.mom_rho === nothing || !_matches_grid_layout(state.mom_rho, hgrid, lev)
         alloc_c() = AMReX.MultiFab(ba, dm, nn, 0)
         state.mom_rho = alloc_c()
         state.mom_mx = alloc_c()
@@ -1580,7 +1581,7 @@ function regrid_secondary!(
     state = sim.adapter_state
 
     reallocate_fields!(hsim)
-    empty!(state.uncovered_cache)
+    _reset_adapter_buffers_after_load!(sim)
     mark_coupling_region!(
         coupling_region_mask(sim), fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, sim.config),

@@ -8,7 +8,7 @@ using LingXiaoCoupling: CouplingConfig, CouplingRegion,
     _gpu_fill_hermite_em_ghosts_from_fluid!, _gpu_fill_hermite_uncovered_traces!,
     _gpu_mask_hermite_rhs!, _gpu_sync_fluid_to_hermite_state!,
     _gpu_sync_hermite_to_fluid_lev!, _gpu_write_hermite_exterior_em_from_fluid!,
-    _is_gpu_grid, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value, _mhd_val,
+    _is_gpu_grid, _matches_grid_layout, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value, _mhd_val,
     _tag_new_cells_bit!, active_coupling_levels, build_unit_bridge,
     coupling_region_mask, dg_gll_to_fv, mark_coupling_region!,
     validate_coupling_config, verify_shared_grid

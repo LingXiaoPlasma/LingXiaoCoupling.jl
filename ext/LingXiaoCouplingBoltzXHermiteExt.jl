@@ -9,7 +9,7 @@ using LingXiaoHermite: HermiteSimulation, compute_cfl_dt,
     compute_moments! as compute_hermite_moments!, extract_hermite_moments!,
     fill_em_ghosts!, fill_maxwellian_1d_coeffs!
 import LingXiaoCoupling: CoupledSimulation, CouplingConfig, CouplingRegion, UnitBridge,
-    _allocate_owned_region_mask, _ensure_sdf_weights!,
+    _allocate_owned_region_mask, _ensure_sdf_weights!, _matches_grid_layout,
     _reset_adapter_buffers_after_load!,
     active_coupling_levels, advance_kinetic_substep!,
     build_unit_bridge, compute_kinetic_dt, coupling_region_mask, dg_gll_to_fv,
@@ -75,7 +75,7 @@ function _ensure_bh_buffers!(
     hgrid = hsim.grid
     lev = hgrid.coupling_level
     nn = hgrid.P^ND
-    if state.h_rho === nothing || AMReX.box_array(state.h_rho) != AMReX.box_array(hgrid, lev)
+    if state.h_rho === nothing || !_matches_grid_layout(state.h_rho, hgrid, lev)
         alloc_h() = AMReX.allocate_cell_mf(hgrid.amr, lev, nn, 0; init_val = 0.0)
         state.h_rho = alloc_h()
         state.h_mx = alloc_h()

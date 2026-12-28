@@ -7,7 +7,7 @@ using LingXiaoCoupling: CompositeDetector, CouplingConfig,
     CouplingRegion, CurrentDensityDetector, FluidFluidAdapterState, FunctionDetector,
     MagneticShearDetector, MhdTimeSnapshot, PressureGradientDetector, UnitBridge,
     _box_bounds, _ensure_sdf_weights!, _gpu_detect_kinetic_boxes_local!, _is_gpu_grid,
-    _make_box_shape,
+    _make_box_shape, _matches_grid_layout,
     active_coupling_levels, build_unit_bridge, coupling_region_mask,
     mark_coupling_region!, validate_coupling_config, verify_shared_grid
 import LingXiaoCoupling: CoupledFluidSimulation, CoupledSimulation, _detect_cell, _ensure_snapshot_mfs!,
@@ -52,18 +52,9 @@ function _ensure_snapshot_mfs!(snap::MhdTimeSnapshot, fluid::FluidSolver)
     nlev = n_levels(fgrid)
     nv = Int(AMReX.n_comp(fluid.state_new[1]))
     ng = Int(AMReX.n_grow(fluid.state_new[1]))
-    if length(snap.state_t0) != nlev
+    if !_matches_grid_layout(snap.state_t0, fgrid) ||
+            any(mf -> Int(AMReX.n_comp(mf)) != nv || Int(AMReX.n_grow(mf)) != ng, snap.state_t0)
         snap.state_t0 = [AMReX.allocate_cell_mf(fgrid, lev, nv, ng) for lev in 0:(nlev - 1)]
-    else
-        for lev in 0:(nlev - 1)
-            src = fluid.state_new[lev + 1]
-            dst = snap.state_t0[lev + 1]
-            if Int(AMReX.n_comp(dst)) != nv || Int(AMReX.n_grow(dst)) != ng ||
-                    AMReX.box_array(dst) != AMReX.box_array(src)
-                snap.state_t0 = [AMReX.allocate_cell_mf(fgrid, l, nv, ng) for l in 0:(nlev - 1)]
-                break
-            end
-        end
     end
     return snap
 end

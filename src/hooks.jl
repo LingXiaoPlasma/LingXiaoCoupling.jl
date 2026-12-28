@@ -61,6 +61,16 @@ function compute_sdf_weights! end
 @inline _ensure_sdf_weights!(sdf_weights, ::Any, ::Any) = sdf_weights
 function _allocate_owned_region_mask end
 
+"""
+    _matches_grid_layout(mf, g, lev; nodal = false) -> Bool
+    _matches_grid_layout(mfs::AbstractVector, g; nodal = false) -> Bool
+
+Whether cached grid data still lives on the current boxes *and* rank assignment of `g`
+(on every level, for a per-level vector). The answer is identical on all MPI ranks, so it
+can guard collective reallocation.
+"""
+function _matches_grid_layout end
+
 @inline function _default_region_mask(primary)
     pg = grid(primary)
     if hasfield(typeof(pg), :cell_status)

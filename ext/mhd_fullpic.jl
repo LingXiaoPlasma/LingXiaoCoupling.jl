@@ -135,8 +135,7 @@ end
 
 
 function _ensure_fullpic_seed_buffers!(state::MhdFullPicAdapterState, pgrid::PICGrid, nlev::Int)
-    if length(state.seed_rho) != nlev ||
-            AMReX.box_array(state.seed_rho[1]) != AMReX.box_array(pgrid, 0)
+    if !_matches_grid_layout(state.seed_rho, pgrid)
         state.seed_rho = [allocate_cell_mf(pgrid, lev, 1, 0) for lev in 0:(nlev - 1)]
         state.seed_u = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
         state.seed_uth = [allocate_cell_mf(pgrid, lev, 3, 0) for lev in 0:(nlev - 1)]
@@ -145,8 +144,7 @@ function _ensure_fullpic_seed_buffers!(state::MhdFullPicAdapterState, pgrid::PIC
 end
 
 function _ensure_fullpic_boundary_E!(state::MhdFullPicAdapterState, pgrid::PICGrid, nlev::Int)
-    if length(state.boundary_E_theta) != nlev ||
-            AMReX.box_array(state.boundary_E_theta[1]) != AMReX.node_box_array(pgrid, 0)
+    if !_matches_grid_layout(state.boundary_E_theta, pgrid; nodal = true)
         state.boundary_E_theta = [allocate_node_mf(pgrid, lev, 3) for lev in 0:(nlev - 1)]
     end
     return state
@@ -1464,7 +1462,7 @@ function regrid_secondary!(
 
     rebuild_status_masks!(pic.grid)
     reallocate_fields!(pic)
-    empty!(sim.adapter_state.boundary_E_theta)
+    _reset_adapter_buffers_after_load!(sim)
 
     levs = active_coupling_levels(fluid.grid, cfg)
     mark_coupling_region!(coupling_region_mask(sim), pic.grid.cell_status, fluid.grid, sim.region; levels = levs)
