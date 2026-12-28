@@ -1185,12 +1185,11 @@ function sync_kinetic_to_fluid!(
         fgrid = fluid.grid
         vgrid = vlasov.grid
         phys = fluid.phys
-        nlev = n_levels(fgrid)
         _ensure_boltzx_buffers!(state, vgrid, vlasov.fields.n_nodes)
         w_gll = vlasov.basis_f64.w
         has_fb0 = has_b0(phys)
         has_vb0 = vlasov.fields.has_B0
-        has_blend = sim.config.blend_width > 0.0 && length(sim.sdf_weights) == nlev
+        has_blend = !isempty(sim.sdf_weights)
         bridge = sim.unit_bridge
         alpha_f = Float64(alpha)
         pe_eq = (vlasov.electron_model === :pe)
@@ -1422,4 +1421,3 @@ function regrid_secondary!(
     sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = !preserve)
     return sim
 end
-

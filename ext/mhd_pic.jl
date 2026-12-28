@@ -1,4 +1,3 @@
-
 # Only the level count is checked, to keep `extract_pic_coupling_state!` allocation-free;
 # regrid, rebalance, and restart must go through `_refresh_adapter_layout!`.
 function _ensure_coupling_buffers!(state::MhdPicAdapterState, pgrid::PICGrid, nlev::Int)
@@ -1030,7 +1029,6 @@ function _sync_hybrid_to_fluid_core!(
         fgrid = fluid.grid
         pgrid = pic.grid
         phys = fluid.phys
-        nlev = n_levels(fgrid)
         k_hi = pgrid.is_fake_2d ? 0 : 1
         avg_w = pgrid.is_fake_2d ? 0.25 : 0.125
         scfg = pic.solver_cfg
@@ -1041,7 +1039,7 @@ function _sync_hybrid_to_fluid_core!(
         gamma_e = scfg.electron_gamma
         has_fluid_b0 = has_b0(phys)
         has_pic_b0 = pic.b0 !== nothing
-        has_blend = cfg.blend_width > 0.0 && length(sdf_weights) == nlev
+        has_blend = !isempty(sdf_weights)
         nspec = length(pic.species)
         itot = nspec + 1
 

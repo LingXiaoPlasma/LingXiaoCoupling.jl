@@ -1437,6 +1437,7 @@ end
 
             include("test_pure_julia_core.jl")
             include("test_stage1_fixes.jl")
+            include("test_region_config.jl")
             include("test_stage2_core.jl")
             include("test_stage3a_moment_hermite.jl")
             include("test_stage3b_fluid_fluid.jl")

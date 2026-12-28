@@ -1089,9 +1089,8 @@ function _gpu_sync_boltzx_to_fluid_lev!(
     L = lev + 1
     fgrid = fluid.grid
     vgrid = vlasov.grid
-    nlev = AMReX.n_levels(fgrid)
     has_vb0 = vlasov.fields.has_B0
-    has_blend = cfg.blend_width > 0.0 && length(sdf_weights) == nlev
+    has_blend = !isempty(sdf_weights)
     pe_eq = (vlasov.electron_model === :pe)
     is_adi = (vlasov.electron_model === :adiabatic)
     Te_v = _FT(vlasov.Te)

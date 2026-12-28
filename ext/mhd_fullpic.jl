@@ -1321,11 +1321,10 @@ function sync_kinetic_to_fluid!(
         pic = sim.secondary
         fgrid = fluid.grid
         pgrid = pic.grid
-        nlev = n_levels(fgrid)
         k_hi = pgrid.is_fake_2d ? 0 : 1
         avg_w = pgrid.is_fake_2d ? 0.25 : 0.125
         alpha_f = Float64(alpha)
-        has_blend = sim.config.blend_width > 0.0 && length(sim.sdf_weights) == nlev
+        has_blend = !isempty(sim.sdf_weights)
 
         for lev in active_coupling_levels(fgrid, sim.config)
             dst_u = fluid.state_new[lev + 1]
