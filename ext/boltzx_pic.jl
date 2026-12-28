@@ -81,6 +81,7 @@ function CoupledSimulation(
         init_fields::Bool = true,
     ) where {ND}
     verify_shared_grid(vlasov.grid, fullpic.grid)
+    _depwarn_kinetic_pair("BoltzX ↔ Full-PIC")
     _require_host_grid(vlasov.grid, "BoltzX ↔ Full-PIC")
     ND == fullpic.grid.ndim || throw(
         ArgumentError("Spatial dimension mismatch: BoltzX has ND=$ND, FullPIC has ND=$(fullpic.grid.ndim).")

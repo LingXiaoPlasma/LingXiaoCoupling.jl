@@ -105,4 +105,46 @@ end
         @test !any(is_new())
         @test count(in_region()) == 8^2
     end
+
+    @testset "Conflicting region/config keywords: $name" for (name, build) in pairs(_REGION_TEST_PAIRS)
+        fluid = _region_test_fluid()
+        region = CouplingRegion(_REGION_TEST_SHAPE; buffer_width = 0.0625, blend_width = 0.1)
+        config = CouplingConfig(; feedback_alpha = 0.5, blend_width = 0.1)
+        for kw in (
+                (; region, pic_shapes = (_REGION_TEST_SHAPE,)),
+                (; region, buffer_width = 0.0625),
+                (; region, config = CouplingConfig(; blend_width = 0.2)),
+                (; region, blend_width = 0.2),
+                (; region, blend_width = 0.0),
+                (; config, feedback_alpha = 1.0),
+                (; config, blend_width = 0.0),
+            )
+            @test_throws ArgumentError build(fluid; kw...)
+        end
+        sim = build(fluid; region, config, feedback_alpha = 0.5, blend_width = 0.1)
+        @test sim.region === region
+        @test sim.config === config
+    end
+
+    @testset "CoupledMhdPicSimulation steps, regrids, and restarts" begin
+        sim = _make_coupled_sim(; max_level = 1)
+        @test sim isa CoupledSimulation
+        @test step!(sim, 0.001) == 0.001
+        np = AMReX.total_number_of_particles(sim.pic.species[1].pc)
+        regrid_coupled!(sim)
+        @test AMReX.total_number_of_particles(sim.pic.species[1].pc) == np
+        @test any(Bit.is_kinetic_active.(Int32.(_valid_cells(sim.pic.grid.cell_status[1], 1))))
+        step!(sim, 0.001)
+
+        mktempdir() do dir
+            save_checkpoint!(sim, dir)
+            # Tag written by LingXiaoCoupling 0.1
+            header = joinpath(dir, "Header")
+            write(header, replace(read(header, String), "CoupledSimulation" => "CoupledMhdPicSimulation"))
+            restarted = _make_coupled_sim(; max_level = 1)
+            load_checkpoint!(restarted, dir)
+            @test simulation_step(restarted) == 2
+            @test step!(restarted, 0.001) == 0.001
+        end
+    end
 end

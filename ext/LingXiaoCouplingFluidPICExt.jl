@@ -1,10 +1,10 @@
 module LingXiaoCouplingFluidPICExt
 
 using AMReX: AMReX, cell_center, n_levels
-using LingXiaoBase: AbstractGeoShape, AbstractUnitSystem, Bit, LingXiaoBase, MhdUnits,
+using LingXiaoBase: AbstractUnitSystem, Bit, LingXiaoBase, MhdUnits,
     PhysicalUnits, grid, reallocate_fields!, rebuild_status_masks!
-import LingXiaoBase: couple!, extract_pic_coupling_state!, inject_pic_feedback!,
-    mark_pic_region!, regrid_coupled!, step!
+import LingXiaoBase: extract_pic_coupling_state!, inject_pic_feedback!,
+    mark_pic_region!
 using LingXiaoCoupling: CouplingConfig,
     CouplingRegion, MhdFullPicAdapterState, MhdPicAdapterState, MhdTimeSnapshot,
     UnitBridge, _DYN_NEW_CELL_BIT,
@@ -15,26 +15,25 @@ using LingXiaoCoupling: CouplingConfig,
     _gpu_inject_fullpic_mhd_to_fluid!, _gpu_inject_fullpic_multifluid_to_fluid!,
     _gpu_inject_hybrid_to_fluid!, _gpu_pin_hybrid_exterior_moments!,
     _gpu_pin_hybrid_stage_E!, _gpu_sync_newly_activated_hybrid_fields!,
-    _is_gpu_grid, _mark_pic_node_region!, _matches_grid_layout, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value,
+    _is_gpu_grid, _mark_pic_node_region!, _matches_grid_layout, _RegionShapes, _resolve_region_config, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value,
     _mhd_val, _multifluid_EM_cell, _multifluid_nf, _multifluid_species_prim,
     _pic_cell_moments_single, _tag_new_cells_bit!, _clear_new_cells_bit!,
     _write_fluid_feedback_cell!, _write_multifluid_species!,
     active_coupling_levels, build_unit_bridge, coupling_config, coupling_region_mask,
-    invalidate_snapshot!,
-    mark_coupling_region!, primary_solver, secondary_solver, snapshot_fluid_state!,
-    unit_bridge, validate_coupling_config, verify_shared_grid
+    mark_coupling_region!, primary_solver, secondary_solver,
+    unit_bridge, verify_shared_grid
 import LingXiaoCoupling: CoupledMhdExplicitPicSimulation,
-    CoupledMhdImplicitPicSimulation, CoupledMhdPicSimulation, CoupledSimulation, _rebuild_coupled_buffers_after_load!,
+    CoupledMhdImplicitPicSimulation, CoupledMhdPicSimulation, CoupledSimulation,
     _reset_adapter_buffers_after_load!, _update_pic_dynamic_delta!,
     advance_kinetic_substep!, compute_kinetic_dt, regrid_secondary!,
     sync_fluid_to_kinetic_fields!, sync_fluid_to_kinetic_state!, sync_fluid_to_pic!,
     sync_kinetic_to_fluid!, sync_pic_to_fluid!
-using LingXiaoFluid: LingXiaoFluid, AbstractEquation, AbstractSingleFluidMhd, BCConfig,
+using LingXiaoFluid: LingXiaoFluid, AbstractSingleFluidMhd, BCConfig,
     BC_FIXED, BC_FLOAT, BC_INFLOW, BC_PERIODIC, BC_REFLECT, BC_VARY, FiveMomentEq,
     FluidGrid, FluidSolver, MultiIonEq, OuterBCType, SixMomentEq,
-    TenMomentEq, advance!, average_down!, eval_b0, fill_ghost_cells!, has_b0, iBx, iBy,
+    TenMomentEq, average_down!, eval_b0, fill_ghost_cells!, has_b0, iBx, iBy,
     iBz, iEx, iEy, iEz, iFluidMx, iFluidMy, iFluidMz, iFluidP, iFluidRho, iPe,
-    nfluid, regrid!, use_aniso, use_pe
+    nfluid, use_aniso, use_pe
 using LingXiaoPIC: LingXiaoPIC, BC_CONDUCTING, BC_FIXED as PIC_BC_FIXED,
     BC_INFLOW as PIC_BC_INFLOW, BC_OUTFLOW, BC_PERIODIC as PIC_BC_PERIODIC,
     BODY_IONOSPHERE, BODY_LINETIED, BODY_NONE, DipoleB0, ExplicitPICSimulation,
@@ -56,6 +55,8 @@ using TimerOutputs: TimerOutput, @timeit
 const FullPICSimulation = Union{ImplicitPICSimulation, ExplicitPICSimulation}
 const MultiFluidEMEq = Union{FiveMomentEq, SixMomentEq, TenMomentEq}
 const FullPICPrimaryEq = Union{AbstractSingleFluidMhd, MultiIonEq, MultiFluidEMEq}
+
+const HybridCoupling = CoupledSimulation{<:FluidSolver, HybridSimulation}
 
 include("mhd_pic.jl")
 include("mhd_fullpic.jl")

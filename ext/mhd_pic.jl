@@ -28,7 +28,7 @@ function _refresh_adapter_layout!(state::MhdPicAdapterState, pgrid::PICGrid)
     return nothing
 end
 
-function _reset_adapter_buffers_after_load!(sim::CoupledSimulation{<:FluidSolver, HybridSimulation})
+function _reset_adapter_buffers_after_load!(sim::HybridCoupling)
     return _refresh_adapter_layout!(sim.adapter_state, sim.secondary.grid)
 end
 
@@ -88,7 +88,7 @@ function _inherit_pic_b0(phys, bridge::UnitBridge)
 end
 
 # ------------------------------------------------------------------------------
-# CoupledMhdPicSimulation (Backwards-Compatible Wrapper Sharing Hybrid Kernels)
+# Constructors
 # ------------------------------------------------------------------------------
 
 
@@ -122,9 +122,9 @@ end
         species_cfgs::Vector{SpeciesConfig};
         pic_shapes = (),
         region = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         pic_solver_cfg::HybridSolverConfig = HybridSolverConfig(),
@@ -133,7 +133,7 @@ end
         part_bc::Union{Nothing, ParticleBCConfig} = nothing,
         intrinsic_field::Union{Nothing, IntrinsicBField} = nothing,
         init_particles::Bool = true,
-    ) -> CoupledMhdPicSimulation
+    ) -> CoupledSimulation
 
 Wrap an initialized `LingXiaoFluid.FluidSolver` with a `LingXiaoPIC.HybridSimulation`
 sharing `fluid.grid.amr`. Marks `Bit.iKineticActive_` / `Bit.iKineticBuffer_` regions
@@ -144,11 +144,11 @@ or region-only according to `config.init_region_only`), and pushes initial MHD f
 function CoupledMhdPicSimulation(
         fluid::FluidSolver{Eq},
         species_cfgs::Vector{SpeciesConfig};
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         pic_solver_cfg::HybridSolverConfig = HybridSolverConfig(),
@@ -166,14 +166,11 @@ function CoupledMhdPicSimulation(
         build_unit_bridge(fluid.units, punits; primary_phys = fluid.phys, secondary_kind = :pic) :
         unit_bridge
 
-    cfg = config === nothing ?
-        CouplingConfig(; feedback_alpha = Float64(feedback_alpha), blend_width = Float64(blend_width)) :
-        config
-    validate_coupling_config(cfg)
-
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = cfg.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width,
+        blend_width = blend_width, feedback_alpha = feedback_alpha,
+    )
 
     fbc = field_bc === nothing ?
         _inherit_pic_field_bc(fluid.bc_cfg, fluid.grid, bridge; use_ionosphere = fluid.ionosphere !== nothing) :
@@ -192,66 +189,55 @@ function CoupledMhdPicSimulation(
         intrinsic_field = b0_cfg,
     )
 
-    state = MhdPicAdapterState{AMReX.JlMultiFabAllocated}(
-        AMReX.JlMultiFabAllocated[], AMReX.JlMultiFabAllocated[],
-        AMReX.JlMultiFabAllocated[], AMReX.JlMultiFabAllocated[],
-        AMReX.JlMultiFabAllocated[], copy(species_to_fluid),
+    sim = CoupledSimulation(
+        fluid, pic;
+        region = reg, config = cfg, unit_bridge = bridge,
+        species_to_fluid = species_to_fluid, init_fields = false,
     )
-    coupled = CoupledMhdPicSimulation{Eq, typeof(fluid), typeof(pic), typeof(reg.shapes), Vector{AMReX.JlMultiFabAllocated}, MhdTimeSnapshot{AMReX.JlMultiFabAllocated}, MhdPicAdapterState{AMReX.JlMultiFabAllocated}}(
-        fluid,
-        pic,
-        reg,
-        cfg,
-        bridge,
-        AMReX.JlMultiFabAllocated[],
-        MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(),
-        state,
-        fluid.time,
-        fluid.step,
-        TimerOutput("LingXiaoCoupling"),
-    )
-
-    mark_pic_region!(coupled)
     if init_particles
         if cfg.init_region_only && !isempty(reg.shapes)
-            sync_fluid_to_kinetic_state!(coupled, 1.0; mode = :init)
+            sync_fluid_to_kinetic_state!(sim, 1.0; mode = :init)
         else
             for sp in pic.species
                 init_particles_maxwellian!(sp, pic_grid)
             end
         end
     end
-    sync_fluid_to_pic!(coupled; overwrite_all = true)
-    return coupled
+    sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = true)
+    return sim
 end
 
 
 function CoupledSimulation(
         fluid::FluidSolver{Eq},
         pic::HybridSimulation;
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
+        species_to_fluid::Vector{Int} = Int[],
         init_fields::Bool = true,
     ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}}
     verify_shared_grid(fluid.grid, pic.grid)
-    validate_coupling_config(config)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width, blend_width = blend_width,
+    )
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, pic.units; primary_phys = fluid.phys, secondary_kind = :pic) :
         unit_bridge
+    state = MhdPicAdapterState{AMReX.JlMultiFabAllocated}()
+    append!(state.species_to_fluid, species_to_fluid)
     sim = CoupledSimulation{typeof(fluid), typeof(pic), typeof(reg.shapes), MhdPicAdapterState{AMReX.JlMultiFabAllocated}}(
-        fluid, pic, reg, config, bridge,
-        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), MhdPicAdapterState{AMReX.JlMultiFabAllocated}(),
+        fluid, pic, reg, cfg, bridge,
+        AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
     mark_coupling_region!(
         fluid.grid.cell_status, pic.grid.cell_status, fluid.grid, reg;
-        levels = active_coupling_levels(fluid.grid, config),
+        levels = active_coupling_levels(fluid.grid, cfg),
     )
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
     if init_fields
@@ -261,61 +247,67 @@ function CoupledSimulation(
 end
 
 """
-    mark_pic_region!(coupled::CoupledMhdPicSimulation) -> CoupledMhdPicSimulation
+    mark_pic_region!(sim) -> CoupledSimulation
 
 Synchronize `Bit.iPicActive_` and `Bit.iPicBuffer_` cell status bits across all AMR
-levels of both `coupled.fluid.grid.cell_status` and `coupled.pic.grid.cell_status`, and
+levels of both `sim.fluid.grid.cell_status` and `sim.pic.grid.cell_status`, and
 recompute smooth SDF weights if `blend_width > 0`.
 """
-function mark_pic_region!(coupled::CoupledMhdPicSimulation)
+function mark_pic_region!(sim::HybridCoupling)
     mark_coupling_region!(
-        coupled.fluid.grid.cell_status,
-        coupled.pic.grid.cell_status,
-        coupled.fluid.grid,
-        coupled.region;
-        levels = active_coupling_levels(coupled.fluid.grid, coupled.config),
+        sim.fluid.grid.cell_status,
+        sim.pic.grid.cell_status,
+        sim.fluid.grid,
+        sim.region;
+        levels = active_coupling_levels(sim.fluid.grid, sim.config),
     )
-    _ensure_sdf_weights!(coupled.sdf_weights, coupled.fluid.grid, coupled.region)
-    return coupled
+    _ensure_sdf_weights!(sim.sdf_weights, sim.fluid.grid, sim.region)
+    return sim
 end
 
 """
-    extract_pic_coupling_state!(coupled::CoupledMhdPicSimulation, lev::Int)
+    extract_pic_coupling_state!(sim::HybridCoupling, lev::Int)
 
 Extract MHD magnetic field `(Bx, By, Bz)` and bulk moments `(Rho, ux, uy, uz, P)` on level
-`lev` from `coupled.fluid` into `coupled.coupling_B[lev + 1]` and `coupled.coupling_moments[lev + 1]`.
+`lev` from `sim.fluid` into `sim.coupling_B[lev + 1]` and `sim.coupling_moments[lev + 1]`.
 """
-function extract_pic_coupling_state!(coupled::CoupledMhdPicSimulation, lev::Int)
-    _ensure_coupling_buffers!(coupled.adapter_state, coupled.pic.grid, n_levels(coupled.fluid.grid))
+function extract_pic_coupling_state!(sim::HybridCoupling, lev::Int)
+    _ensure_coupling_buffers!(sim.adapter_state, sim.pic.grid, n_levels(sim.fluid.grid))
     extract_pic_coupling_state!(
-        coupled.adapter_state.coupling_B[lev + 1],
-        coupled.adapter_state.coupling_moments[lev + 1],
-        coupled.fluid,
+        sim.adapter_state.coupling_B[lev + 1],
+        sim.adapter_state.coupling_moments[lev + 1],
+        sim.fluid,
         lev,
     )
     return nothing
 end
 
 """
-    inject_pic_feedback!(coupled::CoupledMhdPicSimulation, lev::Int; alpha=coupled.feedback_alpha)
+    inject_pic_feedback!(sim::HybridCoupling, lev::Int; alpha=sim.feedback_alpha)
 
-Relax or overwrite `Bit.is_pic_active` MHD cells on level `lev` of `coupled.fluid` toward
-`coupled.coupling_B[lev + 1]` and `coupled.coupling_moments[lev + 1]` with relaxation factor `alpha`.
+Relax or overwrite `Bit.is_pic_active` MHD cells on level `lev` of `sim.fluid` toward
+`sim.coupling_B[lev + 1]` and `sim.coupling_moments[lev + 1]` with relaxation factor `alpha`.
 """
 function inject_pic_feedback!(
-        coupled::CoupledMhdPicSimulation, lev::Int;
-        alpha::Real = coupled.feedback_alpha,
+        sim::HybridCoupling, lev::Int;
+        alpha::Real = sim.feedback_alpha,
     )
-    _ensure_coupling_buffers!(coupled.adapter_state, coupled.pic.grid, n_levels(coupled.fluid.grid))
+    _ensure_coupling_buffers!(sim.adapter_state, sim.pic.grid, n_levels(sim.fluid.grid))
     inject_pic_feedback!(
-        coupled.fluid,
-        coupled.adapter_state.coupling_B[lev + 1],
-        coupled.adapter_state.coupling_moments[lev + 1],
+        sim.fluid,
+        sim.adapter_state.coupling_B[lev + 1],
+        sim.adapter_state.coupling_moments[lev + 1],
         lev;
         alpha = Float64(alpha),
     )
     return nothing
 end
+
+sync_fluid_to_pic!(sim::HybridCoupling; overwrite_all::Bool = false, t_frac::Real = 1.0) =
+    sync_fluid_to_kinetic_fields!(sim, t_frac; overwrite_all = overwrite_all)
+
+sync_pic_to_fluid!(sim::HybridCoupling; alpha::Real = sim.config.feedback_alpha) =
+    sync_kinetic_to_fluid!(sim; alpha = alpha)
 
 # ------------------------------------------------------------------------------
 # Equation-Agnostic Fluid Extractors (Single-Fluid MHD + MultiIon)
@@ -491,29 +483,8 @@ function _sync_fluid_to_hybrid_fields_core!(
     return nothing
 end
 
-"""
-    sync_fluid_to_pic!(coupled::CoupledMhdPicSimulation; overwrite_all = false, t_frac = 1.0)
-
-Push MHD magnetic fields (and electron pressure when `use_electron_pressure_eq == true`)
-into the Hybrid-PIC solver across all AMR levels:
-- When `overwrite_all == true`, overwrites `pic.center_B` everywhere (used at initialization and non-preserving regridding).
-- When `overwrite_all == false`, updates `pic.center_B` outside `Bit.is_kinetic_active` regions using time-interpolated MHD fields at fraction `t_frac`.
-Re-deposits kinetic moments, updates ambipolar pressure gradient, and re-assembles `pic.node_E`.
-"""
-function sync_fluid_to_pic!(
-        coupled::CoupledMhdPicSimulation;
-        overwrite_all::Bool = false,
-        t_frac::Real = 1.0,
-    )
-    _sync_fluid_to_hybrid_fields_core!(
-        coupled.fluid, coupled.pic, coupled.snapshot, coupled.unit_bridge,
-        coupled.config, coupled.timer, Float64(t_frac), overwrite_all,
-    )
-    return coupled
-end
-
 function sync_fluid_to_kinetic_fields!(
-        sim::CoupledSimulation{<:FluidSolver, HybridSimulation},
+        sim::HybridCoupling,
         t_frac::Real = 1.0;
         overwrite_all::Bool = false,
     )
@@ -639,24 +610,12 @@ function _sync_fluid_to_hybrid_particles!(
 end
 
 function sync_fluid_to_kinetic_state!(
-        sim::CoupledSimulation{<:FluidSolver, HybridSimulation},
+        sim::HybridCoupling,
         t_frac::Real = 1.0;
         mode::Symbol = :buffer,
     )
     _sync_fluid_to_hybrid_particles!(
         sim.primary, sim.secondary, sim.adapter_state, sim.snapshot,
-        sim.unit_bridge, sim.config, Float64(t_frac), mode,
-    )
-    return sim
-end
-
-function sync_fluid_to_kinetic_state!(
-        sim::CoupledMhdPicSimulation,
-        t_frac::Real = 1.0;
-        mode::Symbol = :buffer,
-    )
-    _sync_fluid_to_hybrid_particles!(
-        sim.fluid, sim.pic, sim.adapter_state, sim.snapshot,
         sim.unit_bridge, sim.config, Float64(t_frac), mode,
     )
     return sim
@@ -896,7 +855,7 @@ function _pin_hybrid_stage_E!(
 end
 
 function compute_kinetic_dt(
-        sim::Union{CoupledSimulation{<:FluidSolver, HybridSimulation}, CoupledMhdPicSimulation{<:AbstractEquation, <:FluidSolver, HybridSimulation}},
+        sim::HybridCoupling,
     )::Float64
     pic = secondary_solver(sim)
     dt_pic, _ = calc_hybrid_dt_and_subcycle(pic)
@@ -904,7 +863,7 @@ function compute_kinetic_dt(
 end
 
 function advance_kinetic_substep!(
-        sim::Union{CoupledSimulation{<:FluidSolver, HybridSimulation}, CoupledMhdPicSimulation{<:AbstractEquation, <:FluidSolver, HybridSimulation}},
+        sim::HybridCoupling,
         dt_kin::Real,
         t_frac::Real = 1.0,
     )
@@ -1400,28 +1359,8 @@ function _inject_multispecies_pic_to_fluid_level!(
     return nothing
 end
 
-"""
-    sync_pic_to_fluid!(coupled::CoupledMhdPicSimulation; alpha=coupled.feedback_alpha)
-
-Deposit kinetic ion moments from `coupled.pic.node_plasma` onto cell centers inside
-`Bit.is_true_leaf && Bit.is_kinetic_active` cells, convert via `inv(unit_bridge(coupled))`,
-and blend into `coupled.fluid.state_new` with weight `alpha * w_sdf`.
-Synchronizes AMR coarse levels and ghost cells on `coupled.fluid` afterwards.
-"""
-function sync_pic_to_fluid!(
-        coupled::CoupledMhdPicSimulation;
-        alpha::Real = coupled.feedback_alpha,
-    )
-    _sync_hybrid_to_fluid_core!(
-        coupled.fluid, coupled.pic, coupled.sdf_weights, coupled.unit_bridge,
-        coupled.config, coupled.timer, Float64(alpha);
-        species_to_fluid = coupled.adapter_state.species_to_fluid,
-    )
-    return coupled
-end
-
 function sync_kinetic_to_fluid!(
-        sim::CoupledSimulation{<:FluidSolver, HybridSimulation};
+        sim::HybridCoupling;
         alpha::Real = sim.config.feedback_alpha,
     )
     _sync_hybrid_to_fluid_core!(
@@ -1433,34 +1372,8 @@ function sync_kinetic_to_fluid!(
 end
 
 # ------------------------------------------------------------------------------
-# Couple, Regrid (Kinetic-Preserving), and Step for CoupledMhdPicSimulation
+# Kinetic-Preserving Regrid
 # ------------------------------------------------------------------------------
-
-"""
-    couple!(coupled::CoupledMhdPicSimulation, direction::Symbol = :both;
-            overwrite_all::Bool = false, alpha::Real = coupled.feedback_alpha)
-
-Synchronize coupled state across `coupled`:
-- `:fluid_to_pic` / `:fluid_to_kinetic`: push MHD fields to Hybrid-PIC.
-- `:pic_to_fluid` / `:kinetic_to_fluid`: inject kinetic moments and magnetic fields to MHD.
-- `:both`: execute `:fluid_to_pic` followed by `:pic_to_fluid`.
-"""
-function couple!(
-        coupled::CoupledMhdPicSimulation,
-        direction::Symbol = :both;
-        overwrite_all::Bool = false,
-        alpha::Real = coupled.feedback_alpha,
-    )
-    if direction === :fluid_to_pic || direction === :fluid_to_kinetic
-        return sync_fluid_to_pic!(coupled; overwrite_all = overwrite_all)
-    elseif direction === :pic_to_fluid || direction === :kinetic_to_fluid
-        return sync_pic_to_fluid!(coupled; alpha = alpha)
-    elseif direction === :both
-        sync_fluid_to_pic!(coupled; overwrite_all = overwrite_all)
-        return sync_pic_to_fluid!(coupled; alpha = alpha)
-    end
-    throw(ArgumentError("Unknown coupling direction $(repr(direction)); expected :fluid_to_pic, :pic_to_fluid, or :both."))
-end
 
 function _snapshot_cell_mfs(mfs::Vector{AMReX.JlMultiFabAllocated})
     out = Vector{AMReX.JlMultiFabAllocated}(undef, length(mfs))
@@ -1509,42 +1422,25 @@ function _restore_active_cell_mfs!(
     return nothing
 end
 
-function _regrid_hybrid_secondary!(
-        fluid::FluidSolver,
-        pic::HybridSimulation,
-        region::CouplingRegion,
-        cfg::CouplingConfig,
-        bridge::UnitBridge,
-        state::MhdPicAdapterState,
-        snapshot::MhdTimeSnapshot,
-        sdf_weights::Vector{AMReX.JlMultiFabAllocated},
-        time::Float64,
-        cs_levels::AbstractVector{<:AMReX.JliMultiFab} = fluid.grid.cell_status,
-    )
+function regrid_secondary!(sim::HybridCoupling, time::Real = sim.time)
+    fluid, pic, cfg = sim.primary, sim.secondary, sim.config
     preserve = cfg.preserve_kinetic_on_regrid
+    preserve_pe = preserve && pic.solver_cfg.use_electron_pressure_eq
     old_cB = preserve ? _snapshot_cell_mfs(pic.center_B) : AMReX.JlMultiFabAllocated[]
-    old_cPe = (preserve && pic.solver_cfg.use_electron_pressure_eq) ?
-        _snapshot_cell_mfs(pic.center_Pe_state) : AMReX.JlMultiFabAllocated[]
+    old_cPe = preserve_pe ? _snapshot_cell_mfs(pic.center_Pe_state) : AMReX.JlMultiFabAllocated[]
     old_geoms = preserve ? copy(pic.grid.geoms) : AMReX.JlGeometryAllocated[]
 
     rebuild_status_masks!(pic.grid)
     reallocate_fields!(pic)
-
-    _refresh_adapter_layout!(state, pic.grid)
+    _refresh_adapter_layout!(sim.adapter_state, pic.grid)
 
     mark_coupling_region!(
-        cs_levels, pic.grid.cell_status, fluid.grid, region;
+        coupling_region_mask(sim), pic.grid.cell_status, fluid.grid, sim.region;
         levels = active_coupling_levels(fluid.grid, cfg),
     )
-    empty!(sdf_weights)
-    _ensure_sdf_weights!(sdf_weights, fluid.grid, region)
 
-    if preserve
-        _restore_active_cell_mfs!(pic.center_B, old_cB, old_geoms, pic.grid, 3)
-        if pic.solver_cfg.use_electron_pressure_eq && !isempty(old_cPe)
-            _restore_active_cell_mfs!(pic.center_Pe_state, old_cPe, old_geoms, pic.grid, 1)
-        end
-    end
+    preserve && _restore_active_cell_mfs!(pic.center_B, old_cB, old_geoms, pic.grid, 3)
+    preserve_pe && _restore_active_cell_mfs!(pic.center_Pe_state, old_cPe, old_geoms, pic.grid, 1)
 
     for sp in pic.species
         empty!(sp.backups)
@@ -1552,181 +1448,9 @@ function _regrid_hybrid_secondary!(
     end
 
     if cfg.prune_exterior_particles
-        _sync_fluid_to_hybrid_particles!(
-            fluid, pic, state, snapshot, bridge, cfg, 1.0, :newly_active,
-        )
+        sync_fluid_to_kinetic_state!(sim, 1.0; mode = :newly_active)
     end
-
-    _sync_fluid_to_hybrid_fields_core!(
-        fluid, pic, snapshot, bridge, cfg, pic.timer, 1.0, !preserve,
-    )
-    return nothing
-end
-
-function regrid_secondary!(
-        sim::CoupledSimulation{<:FluidSolver, HybridSimulation},
-        time::Real = sim.time,
-    )
-    _regrid_hybrid_secondary!(
-        sim.primary, sim.secondary, sim.region, sim.config, sim.unit_bridge,
-        sim.adapter_state, sim.snapshot, sim.sdf_weights, Float64(time),
-        coupling_region_mask(sim),
-    )
+    sync_fluid_to_kinetic_fields!(sim, 1.0; overwrite_all = !preserve)
     return sim
 end
 
-function regrid_secondary!(coupled::CoupledMhdPicSimulation, time::Real = coupled.time)
-    _regrid_hybrid_secondary!(
-        coupled.fluid, coupled.pic, coupled.region, coupled.config, coupled.unit_bridge,
-        coupled.adapter_state, coupled.snapshot, coupled.sdf_weights, Float64(time),
-    )
-    return coupled
-end
-
-"""
-    regrid_coupled!(coupled::CoupledMhdPicSimulation, time::Real=coupled.time)
-
-Regrid the shared `AMReX.AmrCore` hierarchy consistently for both MHD and Hybrid-PIC:
-1. Calls `LingXiaoFluid.regrid!(coupled.fluid, Float64(time))`.
-2. Rebuilds `coupled.pic.grid` cell and node status masks and reallocates PIC `MultiFab`s.
-3. Re-marks `Bit.iKineticActive_` / `Bit.iKineticBuffer_` regions and SDF weights.
-4. Preserves active kinetic `center_B` (and `center_Pe_state`) across overlapping cells when
-   `coupled.config.preserve_kinetic_on_regrid == true`.
-5. Migrates particles via `AMReX.redistribute!` (and prunes exterior particles if configured).
-6. Resynchronizes exterior/buffer fields and moments from `coupled.fluid` to `coupled.pic`.
-"""
-function regrid_coupled!(coupled::CoupledMhdPicSimulation, time::Real = coupled.time)
-    @timeit coupled.timer "regrid_coupled!" begin
-        t = Float64(time)
-        preserve = coupled.config.preserve_kinetic_on_regrid
-        old_cB = preserve ? _snapshot_cell_mfs(coupled.pic.center_B) : AMReX.JlMultiFabAllocated[]
-        old_cPe = (preserve && coupled.pic.solver_cfg.use_electron_pressure_eq) ?
-            _snapshot_cell_mfs(coupled.pic.center_Pe_state) : AMReX.JlMultiFabAllocated[]
-        old_geoms = preserve ? copy(coupled.pic.grid.geoms) : AMReX.JlGeometryAllocated[]
-
-        regrid!(coupled.fluid, t)
-        invalidate_snapshot!(coupled.snapshot)
-        rebuild_status_masks!(coupled.pic.grid)
-        reallocate_fields!(coupled.pic)
-
-        _refresh_adapter_layout!(coupled.adapter_state, coupled.pic.grid)
-
-        mark_pic_region!(coupled)
-
-        if preserve && !isempty(old_cB)
-            _restore_active_cell_mfs!(coupled.pic.center_B, old_cB, old_geoms, coupled.pic.grid, 3)
-            if coupled.pic.solver_cfg.use_electron_pressure_eq && !isempty(old_cPe)
-                _restore_active_cell_mfs!(coupled.pic.center_Pe_state, old_cPe, old_geoms, coupled.pic.grid, 1)
-            end
-        end
-
-        for sp in coupled.pic.species
-            empty!(sp.backups)
-            AMReX.redistribute!(sp.pc)
-        end
-
-        if coupled.config.prune_exterior_particles
-            _sync_fluid_to_hybrid_particles!(
-                coupled.fluid, coupled.pic, coupled.adapter_state, coupled.snapshot,
-                coupled.unit_bridge, coupled.config, 1.0, :newly_active,
-            )
-        end
-
-        sync_fluid_to_pic!(coupled; overwrite_all = !preserve)
-    end
-    return coupled
-end
-
-function sync_fluid_to_kinetic_fields!(
-        coupled::CoupledMhdPicSimulation,
-        t_frac::Real = 1.0;
-        overwrite_all::Bool = false,
-    )
-    return sync_fluid_to_pic!(coupled; overwrite_all = overwrite_all, t_frac = Float64(t_frac))
-end
-
-function _advance_mhd_pic_subcycles!(coupled::CoupledMhdPicSimulation, dt_f::Float64)
-    cfg = coupled.config
-    n_sub = cfg.n_subcycles
-    if cfg.subcycle_mode === :auto
-        dt_kin_prim = compute_kinetic_dt(coupled)
-        if isfinite(dt_kin_prim) && dt_kin_prim > 0.0
-            n_auto = ceil(Int, dt_f / dt_kin_prim)
-            n_sub = max(n_sub, n_auto)
-        end
-    end
-    n_sub = max(1, n_sub)
-
-    sub_dt_kin = (dt_f / n_sub) * coupled.unit_bridge.s_t
-    for sub in 1:n_sub
-        t_frac = sub / n_sub
-        sync_fluid_to_pic!(coupled; overwrite_all = false, t_frac = t_frac)
-        advance_kinetic_substep!(coupled, sub_dt_kin, t_frac)
-    end
-
-    if cfg.buffer_refresh_interval > 0 && ((coupled.step + 1) % cfg.buffer_refresh_interval == 0)
-        sync_fluid_to_kinetic_state!(coupled, 1.0; mode = :buffer)
-    end
-
-    alpha = coupled.feedback_alpha
-    if alpha > 0.0
-        sync_pic_to_fluid!(coupled; alpha = alpha)
-    end
-    return nothing
-end
-
-"""
-    step!(coupled::CoupledMhdPicSimulation, dt::Real) -> Float64
-
-Execute one coupled MHD-AEPIC time step of duration `dt` (using `:lie` or `:strang` splitting):
-1. Snapshot pre-advance MHD state (if `time_interp_mhd == true`), then advance `coupled.fluid`.
-2. Compute kinetic substep count `n_sub` (fixed or MPI-reduced `:auto`).
-3. For each substep, push time-interpolated MHD boundary/buffer fields to `coupled.pic` and
-   advance `coupled.pic` with stage-level boundary pinning.
-4. Periodically refresh buffer particles (if `buffer_refresh_interval > 0`).
-5. If `feedback_alpha > 0`, blend kinetic moments and fields into `coupled.fluid`.
-"""
-function step!(coupled::CoupledMhdPicSimulation, dt::Real)
-    dt_f = Float64(dt)
-    @timeit coupled.timer "step!" begin
-        cfg = coupled.config
-        if cfg.splitting === :strang
-            dt_half = 0.5 * dt_f
-            advance!(coupled.fluid, dt_half)
-            fill_ghost_cells!(coupled.fluid, coupled.fluid.time)
-            if cfg.time_interp_mhd
-                snapshot_fluid_state!(coupled.snapshot, coupled.fluid)
-                coupled.snapshot.t1 = coupled.fluid.time
-            end
-
-            _advance_mhd_pic_subcycles!(coupled, dt_f)
-
-            advance!(coupled.fluid, dt_half)
-            fill_ghost_cells!(coupled.fluid, coupled.fluid.time)
-            invalidate_snapshot!(coupled.snapshot)
-        else
-            if cfg.time_interp_mhd
-                snapshot_fluid_state!(coupled.snapshot, coupled.fluid)
-            end
-            advance!(coupled.fluid, dt_f)
-            fill_ghost_cells!(coupled.fluid, coupled.fluid.time)
-            if cfg.time_interp_mhd
-                coupled.snapshot.t1 = coupled.fluid.time
-            end
-
-            _advance_mhd_pic_subcycles!(coupled, dt_f)
-        end
-        coupled.time = coupled.fluid.time
-        coupled.step += 1
-    end
-    return dt_f
-end
-
-function _rebuild_coupled_buffers_after_load!(sim::CoupledMhdPicSimulation)
-    invalidate_snapshot!(sim.snapshot)
-    empty!(sim.snapshot.state_t0)
-    empty!(sim.sdf_weights)
-    _refresh_adapter_layout!(sim.adapter_state, sim.pic.grid)
-    mark_pic_region!(sim)
-    return sim
-end

@@ -38,6 +38,8 @@ end
 
 Temporal interpolation snapshot holding `center_B`, `center_Pe`, and total ion
 `node_plasma` from a primary `HybridSimulation` at `t0`.
+
+Deprecated together with the kinetic ↔ kinetic pairs; removed in 0.2.
 """
 mutable struct HybridTimeSnapshot{MF}
     center_B_t0::Vector{MF}
@@ -69,6 +71,8 @@ end
 
 Temporal interpolation snapshot holding `center_B`, `node_E`, and per-species
 `node_plasma` from a primary `ImplicitPICSimulation` or `ExplicitPICSimulation` at `t0`.
+
+Deprecated together with the kinetic ↔ kinetic pairs; removed in 0.2.
 """
 mutable struct FullPICTimeSnapshot{MF}
     center_B_t0::Vector{MF}
@@ -205,6 +209,8 @@ FluidFluidAdapterState(; active_mask_only::Bool = false, species_to_fluid::Vecto
     HybridFullPicAdapterState{MF}
 
 Adapter scratch state for shared-`AMReX.AmrCore` `HybridSimulation <-> FullPIC` coupling.
+
+Deprecated together with the kinetic ↔ kinetic pairs; removed in 0.2.
 """
 mutable struct HybridFullPicAdapterState{MF}
     seed_rho::Vector{MF}
@@ -220,6 +226,8 @@ end
 
 Adapter scratch state for shared-`AMReX.AmrCore` `FullPIC <-> FullPIC` coupling
 (`ImplicitPICSimulation <-> ExplicitPICSimulation`, or homogeneous Full-PIC pairs).
+
+Deprecated together with the kinetic ↔ kinetic pairs; removed in 0.2.
 """
 mutable struct FullPICFullPICAdapterState{MF}
     seed_rho::Vector{MF}
@@ -234,6 +242,8 @@ end
     HybridHybridAdapterState{MF}
 
 Adapter scratch state for shared-`AMReX.AmrCore` homogeneous `HybridSimulation <-> HybridSimulation` coupling.
+
+Deprecated together with the kinetic ↔ kinetic pairs; removed in 0.2.
 """
 mutable struct HybridHybridAdapterState{MF}
     seed_rho::Vector{MF}
@@ -242,70 +252,6 @@ mutable struct HybridHybridAdapterState{MF}
     species_map::Vector{Int}
     reseed_primary_particles::Bool
 end
-
-# ------------------------------------------------------------------------------
-# CoupledMhdPicSimulation Container
-# ------------------------------------------------------------------------------
-
-"""
-    CoupledMhdPicSimulation{Eq, FS, PS, S, W, SnapT, AS} <: AbstractSharedGridCoupling
-
-Shared-`AMReX.AmrCore` coupled fluid + Hybrid-PIC simulation holding a `FluidSolver`
-and a `HybridSimulation` on the identical underlying C++ `AMReX.AmrCore` mesh hierarchy.
-"""
-mutable struct CoupledMhdPicSimulation{
-        Eq,
-        FS,
-        PS,
-        S <: Tuple{Vararg{AbstractGeoShape}},
-        W,
-        SnapT,
-        AS,
-    } <: AbstractSharedGridCoupling
-    const fluid::FS
-    const pic::PS
-    const region::CouplingRegion{S}
-    const config::CouplingConfig
-    const unit_bridge::UnitBridge
-    sdf_weights::W
-    snapshot::SnapT
-    const adapter_state::AS
-    time::Float64
-    step::Int
-    const timer::TimerOutput
-end
-
-Base.@constprop :aggressive @inline function Base.getproperty(
-        sim::CoupledMhdPicSimulation, sym::Symbol,
-    )
-    if sym === :pic_shapes
-        return getfield(sim, :region).shapes
-    elseif sym === :buffer_width
-        return getfield(sim, :region).buffer_width
-    elseif sym === :coupling_B
-        return getfield(sim, :adapter_state).coupling_B
-    elseif sym === :coupling_moments
-        return getfield(sim, :adapter_state).coupling_moments
-    elseif sym === :feedback_alpha
-        return getfield(sim, :config).feedback_alpha
-    elseif sym === :primary
-        return getfield(sim, :fluid)
-    elseif sym === :secondary
-        return getfield(sim, :pic)
-    end
-    return getfield(sim, sym)
-end
-
-Base.propertynames(::CoupledMhdPicSimulation) = (
-    :fluid, :pic, :primary, :secondary, :region, :pic_shapes, :buffer_width,
-    :config, :unit_bridge, :sdf_weights, :snapshot, :adapter_state,
-    :coupling_B, :coupling_moments, :feedback_alpha, :time, :step, :timer,
-)
-
-@inline primary_solver(sim::CoupledMhdPicSimulation) = sim.fluid
-@inline secondary_solver(sim::CoupledMhdPicSimulation) = sim.pic
-@inline unit_bridge(sim::CoupledMhdPicSimulation) = sim.unit_bridge
-@inline coupling_config(sim::CoupledMhdPicSimulation) = sim.config
 
 # ------------------------------------------------------------------------------
 # Physics Detectors (<: AbstractRegionDetector) & LoadBalanceWeights

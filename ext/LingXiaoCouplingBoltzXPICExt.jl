@@ -6,7 +6,7 @@ using LingXiaoBoltzX: Simulation as BoltzXSimulation, compute_pressure_moments!,
     fill_field_ghosts!
 using LingXiaoCoupling: BoltzXTimeSnapshot, CouplingConfig,
     CouplingRegion, UnitBridge, _allocate_owned_region_mask, _ensure_sdf_weights!,
-    _mark_pic_node_region!, _matches_grid_layout, _require_host_grid,
+    _mark_pic_node_region!, _matches_grid_layout, _depwarn_kinetic_pair, _require_host_grid,
     active_coupling_levels, build_unit_bridge,
     coupling_region_mask, dg_gll_to_fv, mark_coupling_region!,
     validate_coupling_config, verify_shared_grid

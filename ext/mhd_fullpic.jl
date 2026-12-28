@@ -157,9 +157,9 @@ end
         pic::Union{ImplicitPICSimulation, ExplicitPICSimulation};
         pic_shapes = (),
         region = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         species_to_fluid::Vector{Int} = Int[],
         init_fields::Bool = true,
@@ -172,30 +172,30 @@ Supports single-fluid MHD, multi-ion MHD, and five/six/ten-moment multi-fluid pr
 function CoupledSimulation(
         fluid::FluidSolver{Eq},
         pic::FullPICSimulation;
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(; blend_width = Float64(blend_width)),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         species_to_fluid::Vector{Int} = Int[],
         init_fields::Bool = true,
     ) where {Eq <: FullPICPrimaryEq}
     verify_shared_grid(fluid.grid, pic.grid)
-    validate_coupling_config(config)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width, blend_width = blend_width,
+    )
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, pic.units; primary_phys = fluid.phys, secondary_kind = :pic) :
         unit_bridge
     state = _build_fullpic_adapter_state(fluid, pic; species_to_fluid = species_to_fluid)
     sim = CoupledSimulation{typeof(fluid), typeof(pic), typeof(reg.shapes), MhdFullPicAdapterState{AMReX.JlMultiFabAllocated}}(
-        fluid, pic, reg, config, bridge,
+        fluid, pic, reg, cfg, bridge,
         AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
-    levs = active_coupling_levels(fluid.grid, config)
+    levs = active_coupling_levels(fluid.grid, cfg)
     mark_coupling_region!(fluid.grid.cell_status, pic.grid.cell_status, fluid.grid, reg; levels = levs)
     _mark_pic_node_region!(pic.grid, reg; levels = levs)
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
@@ -210,11 +210,11 @@ function _build_and_wrap_fullpic(
         species_cfgs::Vector{SpeciesConfig},
         ::Type{PType},
         solver_cfg;
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         pic_units::Union{Nothing, AbstractUnitSystem} = nothing,
@@ -230,13 +230,11 @@ function _build_and_wrap_fullpic(
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, punits; primary_phys = fluid.phys, secondary_kind = :pic) :
         unit_bridge
-    cfg = config === nothing ?
-        CouplingConfig(; feedback_alpha = Float64(feedback_alpha), blend_width = Float64(blend_width)) :
-        config
-    validate_coupling_config(cfg)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = cfg.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width,
+        blend_width = blend_width, feedback_alpha = feedback_alpha,
+    )
     fbc = field_bc === nothing ?
         _inherit_pic_field_bc(fluid.bc_cfg, fluid.grid, bridge; use_ionosphere = fluid.ionosphere !== nothing) :
         field_bc
@@ -284,9 +282,9 @@ end
         species_cfgs::Vector{SpeciesConfig};
         pic_shapes = (),
         region = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config = nothing,
         unit_bridge = nothing,
         pic_solver_cfg::ImplicitSolverConfig = ImplicitSolverConfig(),
@@ -319,9 +317,9 @@ end
         species_cfgs::Vector{SpeciesConfig};
         pic_shapes = (),
         region = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config = nothing,
         unit_bridge = nothing,
         pic_solver_cfg::ExplicitSolverConfig = ExplicitSolverConfig(),

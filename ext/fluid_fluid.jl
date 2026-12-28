@@ -165,11 +165,11 @@ end
 function CoupledSimulation(
         primary::FluidSolver{Eq1},
         secondary::FluidSolver{Eq2};
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(; blend_width = Float64(blend_width)),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
         active_mask_only::Bool = false,
@@ -183,7 +183,6 @@ function CoupledSimulation(
         )
     )
     _check_fluid_pair_supported(Eq1, Eq2)
-    validate_coupling_config(config)
 
     if active_mask_only && !secondary.solver_cfg.use_active_cell_mask
         throw(
@@ -193,9 +192,10 @@ function CoupledSimulation(
         )
     end
 
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width, blend_width = blend_width,
+    )
     bridge = unit_bridge === nothing ?
         build_unit_bridge(
             primary.units, secondary.units;
@@ -210,11 +210,11 @@ function CoupledSimulation(
     state = FluidFluidAdapterState(; active_mask_only = active_mask_only, species_to_fluid = s2f)
 
     sim = CoupledSimulation{typeof(primary), typeof(secondary), typeof(reg.shapes), FluidFluidAdapterState}(
-        primary, secondary, reg, config, bridge,
+        primary, secondary, reg, cfg, bridge,
         AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         primary.time, primary.step, TimerOutput("LingXiaoCoupling"),
     )
-    levs = active_coupling_levels(primary.grid, config)
+    levs = active_coupling_levels(primary.grid, cfg)
     mark_coupling_region!(
         coupling_region_mask(sim), secondary.grid.cell_status, primary.grid, reg;
         levels = levs,

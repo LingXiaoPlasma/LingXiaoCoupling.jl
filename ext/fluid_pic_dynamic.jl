@@ -59,7 +59,7 @@ function _sync_newly_activated_hybrid_fields!(
 end
 
 function _update_pic_dynamic_delta!(
-        sim::Union{CoupledMhdPicSimulation, CoupledSimulation{<:FluidSolver, HybridSimulation}},
+        sim::HybridCoupling,
         old_occ::Vector{AMReX.JliMultiFabAllocated};
         reseed_new_cells::Bool,
         prune_deactivated::Bool,

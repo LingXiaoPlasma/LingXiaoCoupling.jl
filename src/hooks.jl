@@ -40,16 +40,16 @@ function _migrate_fluid_after_dmap! end
 function _mark_pic_node_region! end
 
 """
-    sync_fluid_to_pic!(coupled::CoupledMhdPicSimulation; overwrite_all = false)
+    sync_fluid_to_pic!(sim; overwrite_all = false, t_frac = 1.0)
 
-Copy MHD magnetic field and bulk moments onto the embedded Hybrid-PIC grid.
+Hybrid-PIC name for [`sync_fluid_to_kinetic_fields!`](@ref).
 """
 function sync_fluid_to_pic! end
 
 """
-    sync_pic_to_fluid!(coupled::CoupledMhdPicSimulation; alpha = coupled.feedback_alpha)
+    sync_pic_to_fluid!(sim; alpha = sim.feedback_alpha)
 
-Inject kinetic Hybrid-PIC magnetic field and fluid moment feedback into active MHD cells.
+Hybrid-PIC name for [`sync_kinetic_to_fluid!`](@ref).
 """
 function sync_pic_to_fluid! end
 
@@ -93,6 +93,14 @@ Construct a shared-`AMReX.AmrCore` coupled `FluidSolver <-> FluidSolver` simulat
 Implemented by `LingXiaoCouplingFluidExt` when `LingXiaoFluid` is loaded.
 """
 function CoupledFluidSimulation end
+
+"""
+    CoupledMhdPicSimulation(fluid, species_cfgs; kwargs...)
+
+Construct a shared-`AMReX.AmrCore` coupled `FluidSolver <-> HybridSimulation` simulation.
+Implemented by `LingXiaoCouplingFluidPICExt` when `LingXiaoFluid` and `LingXiaoPIC` are loaded.
+"""
+function CoupledMhdPicSimulation end
 
 """
     CoupledMhdImplicitPicSimulation(fluid, species_cfgs; kwargs...)

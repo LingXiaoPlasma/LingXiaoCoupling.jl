@@ -57,6 +57,8 @@ features:
 | `LingXiaoBoltzX.Simulation` | `LingXiaoHermite.HermiteSimulation` | [`CoupledSimulation`](@ref) | `LingXiaoCouplingBoltzXHermiteExt` | — |
 | N-solver / 3-tier nested hierarchy | Multiple embedded edges + optional child | [`MultiRegionCoupledSimulation`](@ref) | Core + active solver extensions | — |
 
+The kinetic ↔ kinetic pairs (rows without a `LingXiaoFluid` primary) are deprecated.
+
 ## Minimal Quick Start
 
 ```julia

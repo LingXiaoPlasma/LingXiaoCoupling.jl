@@ -1,17 +1,16 @@
 module LingXiaoCouplingFluidHermiteExt
 
 using AMReX: AMReX, cell_center, n_levels
-using LingXiaoBase: AbstractGeoShape, AbstractUnitSystem, Bit, reallocate_fields!, step!
+using LingXiaoBase: AbstractUnitSystem, Bit, reallocate_fields!, step!
 using LingXiaoCoupling: CouplingConfig, CouplingRegion,
     MhdTimeSnapshot, UnitBridge, _clear_new_cells_bit!, _ensure_sdf_weights!,
     _gpu_auto_hermite_vth_max, _gpu_copy_species_C_overlap!,
     _gpu_fill_hermite_em_ghosts_from_fluid!, _gpu_fill_hermite_uncovered_traces!,
     _gpu_mask_hermite_rhs!, _gpu_sync_fluid_to_hermite_state!,
     _gpu_sync_hermite_to_fluid_lev!, _gpu_write_hermite_exterior_em_from_fluid!,
-    _is_gpu_grid, _matches_grid_layout, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value, _mhd_val,
+    _is_gpu_grid, _matches_grid_layout, _RegionShapes, _resolve_region_config, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value, _mhd_val,
     _tag_new_cells_bit!, active_coupling_levels, build_unit_bridge,
-    coupling_region_mask, dg_gll_to_fv, mark_coupling_region!,
-    validate_coupling_config, verify_shared_grid
+    coupling_region_mask, dg_gll_to_fv, mark_coupling_region!, verify_shared_grid
 import LingXiaoCoupling: CoupledMhdHermiteSimulation, CoupledSimulation,
     _prepare_regrid_secondary_snapshot!, _reset_adapter_buffers_after_load!,
     _update_pic_dynamic_delta!, advance_kinetic_substep!, compute_kinetic_dt,

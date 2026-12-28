@@ -2,9 +2,6 @@
 # Rank-Independent Coupled Simulation Checkpoint & Restart
 # ==============================================================================
 
-_coupled_type_tag(::CoupledMhdPicSimulation) = "CoupledMhdPicSimulation"
-_coupled_type_tag(::CoupledSimulation) = "CoupledSimulation"
-
 function _save_secondary_checkpoint!(secondary, dir::AbstractString)
     _ = dir
     error("No coupled checkpoint save handler registered for secondary solver of type $(typeof(secondary))")
@@ -115,7 +112,7 @@ function save_checkpoint!(sim::AbstractCoupledSimulation, dir::AbstractString)::
         tmp = joinpath(d, ".tmp_Header_$(getpid())_$(time_ns())")
         try
             open(tmp, "w") do io
-                println(io, "coupling_type = ", _coupled_type_tag(sim))
+                println(io, "coupling_type = ", "CoupledSimulation")
                 println(io, "time = ", repr(sim.time))
                 println(io, "step = ", sim.step)
                 dyn_str = _serialize_dynamic_boxes(coupling_region(sim))
@@ -152,11 +149,10 @@ function load_checkpoint!(sim::AbstractCoupledSimulation, dir::AbstractString)
         length(parts) == 2 && (meta[strip(parts[1])] = strip(parts[2]))
     end
 
-    expected_tag = _coupled_type_tag(sim)
-    got_tag = get(meta, "coupling_type", "")
-    got_tag == expected_tag || throw(
-        ArgumentError("Checkpoint coupling_type=$got_tag does not match $expected_tag"),
-    )
+    # Hybrid-PIC checkpoints written by 0.1 are tagged "CoupledMhdPicSimulation"; same layout.
+    tag = get(meta, "coupling_type", "")
+    tag in ("CoupledSimulation", "CoupledMhdPicSimulation") ||
+        throw(ArgumentError("Checkpoint coupling_type=$tag does not match CoupledSimulation"))
 
     _load_primary_checkpoint!(primary_solver(sim), joinpath(d, "fluid"))
     _load_secondary_checkpoint!(secondary_solver(sim), joinpath(d, "kinetic"))

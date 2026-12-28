@@ -164,6 +164,7 @@ function CoupledSimulation(
         init_fields::Bool = true,
     )
     verify_shared_grid(primary.grid, secondary.grid)
+    _depwarn_kinetic_pair("Full-PIC ↔ Full-PIC")
     _require_host_grid(primary.grid, "Full-PIC ↔ Full-PIC")
     primary.grid.ndim == secondary.grid.ndim || throw(
         ArgumentError("Spatial dimension mismatch: primary FullPIC has ND=$(primary.grid.ndim), secondary has ND=$(secondary.grid.ndim).")
@@ -651,6 +652,7 @@ function CoupledSimulation(
         init_fields::Bool = true,
     )
     verify_shared_grid(primary.grid, secondary.grid)
+    _depwarn_kinetic_pair("Hybrid-PIC ↔ Hybrid-PIC")
     _require_host_grid(primary.grid, "Hybrid-PIC ↔ Hybrid-PIC")
     primary.grid.ndim == secondary.grid.ndim || throw(
         ArgumentError("Spatial dimension mismatch: primary Hybrid has ND=$(primary.grid.ndim), secondary has ND=$(secondary.grid.ndim).")

@@ -444,21 +444,17 @@ function update_dynamic_region!(
     old_occ = _snapshot_kinetic_occupancy(pgrid)
     set_boxes!(dyn, boxes)
 
-    if sim isa CoupledMhdPicSimulation
-        mark_pic_region!(sim)
+    levs = active_coupling_levels(pgrid, sim.config)
+    sec_grid = grid(secondary_solver(sim))
+    if hasfield(typeof(sec_grid), :cell_status)
+        mark_coupling_region!(pgrid.cell_status, sec_grid.cell_status, pgrid, reg; levels = levs)
     else
-        levs = active_coupling_levels(pgrid, sim.config)
-        sec_grid = grid(secondary_solver(sim))
-        if hasfield(typeof(sec_grid), :cell_status)
-            mark_coupling_region!(pgrid.cell_status, sec_grid.cell_status, pgrid, reg; levels = levs)
-        else
-            mark_coupling_region!(pgrid.cell_status, pgrid, reg; levels = levs)
-        end
-        if hasfield(typeof(sec_grid), :node_status)
-            _mark_pic_node_region!(sec_grid, reg; levels = levs)
-        end
-        _ensure_sdf_weights!(sim.sdf_weights, pgrid, reg)
+        mark_coupling_region!(pgrid.cell_status, pgrid, reg; levels = levs)
     end
+    if hasfield(typeof(sec_grid), :node_status)
+        _mark_pic_node_region!(sec_grid, reg; levels = levs)
+    end
+    _ensure_sdf_weights!(sim.sdf_weights, pgrid, reg)
 
     _update_pic_dynamic_delta!(
         sim, old_occ;
@@ -621,10 +617,8 @@ function rebalance_coupled!(
         invalidate_snapshot!(sim.snapshot)
         regrid_secondary!(sim, sim.time)
 
-        if !(sim isa CoupledMhdPicSimulation)
-            empty!(sim.sdf_weights)
-            _ensure_sdf_weights!(sim.sdf_weights, pgrid, sim.region)
-        end
+        empty!(sim.sdf_weights)
+        _ensure_sdf_weights!(sim.sdf_weights, pgrid, sim.region)
     end
     return true
 end

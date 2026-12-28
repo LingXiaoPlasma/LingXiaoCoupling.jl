@@ -243,9 +243,9 @@ end
         vlasov::LingXiaoBoltzX.Simulation;
         pic_shapes = (),
         region = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
     ) -> CoupledSimulation
@@ -256,11 +256,11 @@ Wrap an existing `FluidSolver` and `LingXiaoBoltzX.Simulation` sharing the ident
 function CoupledSimulation(
         fluid::FluidSolver{Eq},
         vlasov::BoltzXSimulation{ND};
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        config::CouplingConfig = CouplingConfig(; blend_width = Float64(blend_width)),
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         init_fields::Bool = true,
     ) where {Eq <: Union{AbstractSingleFluidMhd, MultiIonEq}, ND}
@@ -270,22 +270,22 @@ function CoupledSimulation(
             "Spatial dimension mismatch: FluidSolver has ND=$(fluid.grid.ndim), BoltzX has ND=$ND."
         )
     )
-    validate_coupling_config(config)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = config.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width, blend_width = blend_width,
+    )
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, vlasov.units; primary_phys = fluid.phys, secondary_kind = :boltzx) :
         unit_bridge
     state = MhdBoltzXAdapterState()
     sim = CoupledSimulation{typeof(fluid), typeof(vlasov), typeof(reg.shapes), MhdBoltzXAdapterState}(
-        fluid, vlasov, reg, config, bridge,
+        fluid, vlasov, reg, cfg, bridge,
         AMReX.JlMultiFabAllocated[], MhdTimeSnapshot{AMReX.JlMultiFabAllocated}(), state,
         fluid.time, fluid.step, TimerOutput("LingXiaoCoupling"),
     )
     mark_coupling_region!(
         fluid.grid.cell_status, fluid.grid, reg;
-        levels = active_coupling_levels(fluid.grid, config),
+        levels = active_coupling_levels(fluid.grid, cfg),
     )
     _ensure_sdf_weights!(sim.sdf_weights, fluid.grid, reg)
     if has_b0(fluid.phys)
@@ -318,11 +318,11 @@ function CoupledMhdBoltzXSimulation(
         cfl::Real = 0.35,
         n_subcycles::Int = 4,
         use_limiter::Bool = true,
-        pic_shapes::Union{AbstractGeoShape, Tuple{Vararg{AbstractGeoShape}}, AbstractVector{<:AbstractGeoShape}} = (),
+        pic_shapes::Union{Nothing, _RegionShapes} = nothing,
         region::Union{Nothing, CouplingRegion} = nothing,
-        buffer_width::Real = 0.0,
-        blend_width::Real = 0.0,
-        feedback_alpha::Real = 1.0,
+        buffer_width::Union{Nothing, Real} = nothing,
+        blend_width::Union{Nothing, Real} = nothing,
+        feedback_alpha::Union{Nothing, Real} = nothing,
         config::Union{Nothing, CouplingConfig} = nothing,
         unit_bridge::Union{Nothing, UnitBridge} = nothing,
         vlasov_units::Union{Nothing, LingXiaoBase.AbstractUnitSystem} = nothing,
@@ -341,13 +341,11 @@ function CoupledMhdBoltzXSimulation(
     bridge = unit_bridge === nothing ?
         build_unit_bridge(fluid.units, vunits; primary_phys = fluid.phys, secondary_kind = :boltzx) :
         unit_bridge
-    cfg = config === nothing ?
-        CouplingConfig(; feedback_alpha = Float64(feedback_alpha), blend_width = Float64(blend_width)) :
-        config
-    validate_coupling_config(cfg)
-    reg = region === nothing ?
-        CouplingRegion(pic_shapes; buffer_width = buffer_width, blend_width = cfg.blend_width) :
-        region
+    reg, cfg = _resolve_region_config(
+        region, config;
+        pic_shapes = pic_shapes, buffer_width = buffer_width,
+        blend_width = blend_width, feedback_alpha = feedback_alpha,
+    )
 
     dgrid = DGGrid{ND}(
         fluid.grid.amr, nv3, vb3;

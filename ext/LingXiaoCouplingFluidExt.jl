@@ -1,15 +1,15 @@
 module LingXiaoCouplingFluidExt
 
 using AMReX: AMReX, cell_center, n_levels
-using LingXiaoBase: AbstractGeoShape, AbstractRegionDetector, Bit, BoxShape, LingXiaoBase,
+using LingXiaoBase: AbstractRegionDetector, Bit, BoxShape, LingXiaoBase,
     rebuild_status_masks!
 using LingXiaoCoupling: CompositeDetector, CouplingConfig,
     CouplingRegion, CurrentDensityDetector, FluidFluidAdapterState, FunctionDetector,
     MagneticShearDetector, MhdTimeSnapshot, PressureGradientDetector, UnitBridge,
     _box_bounds, _ensure_sdf_weights!, _gpu_detect_kinetic_boxes_local!, _is_gpu_grid,
-    _make_box_shape, _matches_grid_layout, _require_host_grid,
+    _make_box_shape, _matches_grid_layout, _RegionShapes, _resolve_region_config, _require_host_grid,
     active_coupling_levels, build_unit_bridge, coupling_region_mask,
-    mark_coupling_region!, validate_coupling_config, verify_shared_grid
+    mark_coupling_region!, verify_shared_grid
 import LingXiaoCoupling: CoupledFluidSimulation, CoupledSimulation, _detect_cell, _ensure_snapshot_mfs!,
     _fluid_cell_pressure, _fluid_eq_type, _load_primary_checkpoint!,
     _load_secondary_checkpoint!, _mhd_bulk_state, _mhd_pe_value, _mhd_pi_value, _mhd_val,
